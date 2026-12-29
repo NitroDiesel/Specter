@@ -15,8 +15,8 @@ Completion means the requested change is implemented, relevant tests and browser
 
 - Repository: `NitroDiesel/Specter`.
 - Product: Manifest V3 desktop browser extension for Chromium and Firefox-family browsers.
-- This handoff describes the `1.6.0` release source in `manifest.json` and `package.json`.
-- Check `main`, the `v1.6.0` tag, the release workflow, and [the release page](https://github.com/NitroDiesel/Specter/releases/tag/v1.6.0) before claiming publication.
+- This handoff describes the `1.5.0` release source in `manifest.json` and `package.json`.
+- Check `main`, the `v1.5.0` tag, the release workflow, and [the release page](https://github.com/NitroDiesel/Specter/releases/tag/v1.5.0) before claiming publication.
 
 Generated `specter-chrome.zip` and `specter-firefox.zip` files are ignored release artifacts. Verify the downloaded public assets independently.
 
