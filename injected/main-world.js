@@ -28,6 +28,7 @@
     'visibilitychange',
     'webkitvisibilitychange',
     'mozvisibilitychange',
+    'msvisibilitychange',
     'blur',
     'focus',
     'focusin',
@@ -71,6 +72,7 @@
   // Fullscreen events Specter has judged, and the exits it keeps from page listeners.
   const observedFullscreenEvents = new WeakSet();
   const maskedFullscreenEvents = new WeakSet();
+  const tabFocusEvents = new WeakSet();
   const nativeToString = Function.prototype.toString;
   const maskedFns = new WeakSet();
 
@@ -86,7 +88,7 @@
   ].filter((target, index, targets) => target && targets.indexOf(target) === index);
   elementHandlerTargets.forEach((target) => {
     ELEMENT_FOCUS_EVENTS.forEach((type) => {
-      handlerPatches.push({ target, prop: `on${type}`, type, block: () => state.elementBlocking });
+      handlerPatches.push({ target, prop: `on${type}`, type, block: blockElementFocus });
     });
   });
   // fullscreenchange fires at the element that enters or leaves fullscreen and
@@ -109,7 +111,8 @@
     { target: Document.prototype, prop: 'msHidden', value: false },
     { target: Document.prototype, prop: 'visibilityState', value: 'visible' },
     { target: Document.prototype, prop: 'webkitVisibilityState', value: 'visible' },
-    { target: Document.prototype, prop: 'mozVisibilityState', value: 'visible' }
+    { target: Document.prototype, prop: 'mozVisibilityState', value: 'visible' },
+    { target: Document.prototype, prop: 'msVisibilityState', value: 'visible' }
   ];
 
   const defaults = {
@@ -132,6 +135,7 @@
     allowlisted: false,
     pausedReason: null,
     holdFullscreen: false,
+    simulateFullscreen: false,
     allowClipboard: false
   };
 
@@ -148,15 +152,15 @@
     // event's handler starts another, such as execCommand inside a paste.
     clipboardWaits: new Set(),
     windowBlurred: false,
+    blurredControl: null,
+    simulatedElement: null,
     fullscreenHold: {
       engaged: false,
       element: null,
-      // The real fullscreen element, which differs from element inside shadow DOM.
-      target: null,
       viewport: null,
       masking: false,
       exitRequested: false,
-      suppressed: new Set()
+      suppressed: new Map()
     },
     metrics: {
       blockedListeners: 0,
@@ -170,6 +174,7 @@
   const originalAddEvent = EventTarget.prototype.addEventListener;
   const originalRemoveEvent = EventTarget.prototype.removeEventListener;
   const originalHasFocus = Document.prototype.hasFocus;
+  const nativeExitFullscreen = Document.prototype.exitFullscreen;
   const nativeVisibilityState = findPropertyDescriptor(Document.prototype, 'visibilityState');
   const isElementTarget = (target) => target instanceof Element || target instanceof DocumentFragment;
 
@@ -254,12 +259,8 @@
         state.metrics.blockedListeners += 1;
         return undefined;
       }
-      if (!entry.once) return invokeListener(entry, event);
-      try {
-        return invokeListener(entry, event);
-      } finally {
-        removeManagedEntry(entries, entry);
-      }
+      if (entry.once) removeManagedEntry(entries, entry);
+      return invokeListener(entry, event);
     };
     entries.add(entry);
     originalAddEvent.call(target, type, entry.wrapped, normalized.nativeOptions);
@@ -300,7 +301,7 @@
     elementListenerStore.set(target, typeMap);
     const isBlocked = FULLSCREEN_CHANGE_EVENTS.has(type)
       ? (event) => shouldBlockFullscreenChange(event)
-      : () => state.elementBlocking;
+      : blockElementFocus;
     addManagedListener(target, type, listener, options, entries, isBlocked);
   }
 
@@ -435,11 +436,10 @@
         enumerable: descriptor.enumerable,
         get() {
           const stored = handlerStore.get(this)?.get(prop);
-          if (stored) return stored.handler;
-          if (descriptor.get) {
-            return descriptor.get.call(this);
-          }
-          return null;
+          const current = descriptor.get?.call(this);
+          // Replacing an inline attribute bypasses this setter.
+          if (stored && current === stored.wrapped) return stored.handler;
+          return current ?? null;
         },
         set(handler) {
           const handlers = handlerStore.get(this) || new Map();
@@ -478,6 +478,50 @@
     maskNative(Document.prototype.hasFocus);
   }
 
+  function guardVisibilityTimeline() {
+    const Observer = window.PerformanceObserver;
+    if (!Observer?.supportedEntryTypes?.includes('visibility-state')) return;
+    const protectedNow = () => state.awaitingConfig || state.config.spoofingEnabled;
+    const keep = (entry) => entry.entryType !== 'visibility-state'
+      || (entry.name === 'visible' && entry.startTime === 0);
+
+    function filterReads(prototype, names) {
+      for (const name of names) {
+        const method = prototype?.[name];
+        if (typeof method !== 'function') continue;
+        prototype[name] = maskNative(function (...args) {
+          const entries = method.apply(this, args);
+          return protectedNow() ? entries.filter(keep) : entries;
+        });
+      }
+    }
+
+    const reads = ['getEntries', 'getEntriesByName', 'getEntriesByType'];
+    const lists = window.PerformanceObserverEntryList?.prototype;
+    const getEntries = lists?.getEntries;
+    filterReads(window.Performance?.prototype, reads);
+    filterReads(lists, reads);
+    filterReads(Observer.prototype, ['takeRecords']);
+    // A callback with an empty list would still announce a tab switch. Leave
+    // other entry types in mixed batches and keep live observers registered.
+    if (!getEntries) return;
+    window.PerformanceObserver = new Proxy(Observer, {
+      construct(target, args, newTarget) {
+        const callback = args[0];
+        if (typeof callback === 'function') {
+          args[0] = function (list, ...rest) {
+            if (protectedNow()) {
+              const entries = getEntries.call(list);
+              if (entries.length && !entries.some(keep)) return;
+            }
+            return callback.call(this, list, ...rest);
+          };
+        }
+        return Reflect.construct(target, args, newTarget);
+      }
+    });
+  }
+
   function maskNative(fn) {
     if (typeof fn === 'function') maskedFns.add(fn);
     return fn;
@@ -508,6 +552,28 @@
     if (VISIBILITY_EVENTS.has(type)) return shouldBlock(type);
     if (FULLSCREEN_CHANGE_EVENTS.has(type)) return shouldBlockFullscreenChange(event);
     return false;
+  }
+
+  function blockElementFocus(event) {
+    return state.elementBlocking || (shouldBlock(event.type) && tabFocusEvents.has(event));
+  }
+
+  function observeControlFocus(event) {
+    if (!event.isTrusted || !isElementTarget(event.target)) return;
+    // Gecko can restore focus in a later task. Pair the events by control,
+    // without blocking focus moves inside the page or retaining a removed node.
+    const leaving = event.type === 'blur' || event.type === 'focusout';
+    if (leaving) {
+      if (!event.relatedTarget && originalHasFocus && !originalHasFocus.call(document)) {
+        state.blurredControl = new WeakRef(event.target);
+        tabFocusEvents.add(event);
+      } else {
+        state.blurredControl = null;
+      }
+    } else {
+      if (!event.relatedTarget && state.blurredControl?.deref() === event.target) tabFocusEvents.add(event);
+      if (event.type === 'focusin' || event.relatedTarget) state.blurredControl = null;
+    }
   }
 
   // Text fields only: a page's own menu on a button, checkbox, or slider stays the page's.
@@ -645,10 +711,12 @@
     const prop = `on${String(event.type).toLowerCase()}`;
     const path = typeof event.composedPath === 'function' ? event.composedPath() : [];
     path.forEach((node) => {
-      if (!node || handlerStore.get(node)?.has(prop)) return;
+      if (!node) return;
       try {
         const handler = node[prop];
-        if (typeof handler === 'function') node[prop] = handler;
+        if (typeof handler === 'function' && handlerStore.get(node)?.get(prop)?.handler !== handler) {
+          node[prop] = handler;
+        }
       } catch (err) {
         // Cross-origin or exotic targets keep their native handler.
       }
@@ -773,6 +841,118 @@
       || null;
   }
 
+  // Simulation never enters the browser's top layer. Keep it separate from
+  // the short-lived hold after a real fullscreen exit.
+  let fullscreenObserver;
+  let simulationRevision = 0;
+
+  function simulatedTarget(root) {
+    let target = state.simulatedElement;
+    if (!target) return null;
+    if (!target.isConnected || target.ownerDocument !== document) {
+      setSimulatedFullscreen(null);
+      return null;
+    }
+    while (target) {
+      const tree = target.getRootNode();
+      if (tree === root) return target;
+      target = tree.host;
+    }
+    return null;
+  }
+
+  function watchFullscreenTarget() {
+    fullscreenObserver.disconnect();
+    if (!simulatedTarget(document)) return;
+    // Only an ancestor removal can disconnect the player. Avoid observing
+    // every mutation in a live feed, and follow the player when it moves.
+    for (let node = state.simulatedElement; node && node !== document; node = node.parentNode || node.host) {
+      if (node.parentNode) fullscreenObserver.observe(node.parentNode, { childList: true });
+    }
+  }
+
+  function setSimulatedFullscreen(element) {
+    const previous = state.simulatedElement;
+    if (previous === element) return;
+    const revision = ++simulationRevision;
+    fullscreenObserver?.disconnect();
+    state.simulatedElement = element;
+    if (element && typeof MutationObserver !== 'undefined') {
+      fullscreenObserver ??= new MutationObserver(watchFullscreenTarget);
+      watchFullscreenTarget();
+    }
+    // Native change events are delivered after the request promise settles.
+    const target = element || previous;
+    setTimeout(() => {
+      // An immediate exit or replacement supersedes a queued notification.
+      if (simulationRevision !== revision) return;
+      const receiver = target.isConnected && target.ownerDocument === document ? target : document;
+      for (const type of FULLSCREEN_CHANGE_EVENTS) {
+        if (simulationRevision !== revision) break;
+        if (type !== 'fullscreenchange' && !(`on${type}` in document)) continue;
+        const event = new Event(type, { bubbles: true, composed: true });
+        observedFullscreenEvents.add(event);
+        receiver.dispatchEvent(event);
+      }
+    }, 0);
+  }
+
+  function installFullscreenSimulation() {
+    for (const prop of ['requestFullscreen', 'webkitRequestFullscreen', 'webkitRequestFullScreen', 'mozRequestFullScreen', 'msRequestFullscreen']) {
+      const descriptor = findPropertyDescriptor(Element.prototype, prop);
+      if (!descriptor?.configurable || typeof descriptor.value !== 'function') continue;
+      const request = function (...args) {
+        if (!featureEnabled('simulateFullscreen') || this?.ownerDocument !== document || readNativeFullscreenElement(document)) {
+          return descriptor.value.apply(this, args);
+        }
+        if (!this.isConnected || this.localName === 'dialog') {
+          return prop === 'requestFullscreen' ? Promise.reject(new TypeError('Invalid fullscreen element')) : undefined;
+        }
+        clearFullscreenHold();
+        setSimulatedFullscreen(this);
+        return prop === 'requestFullscreen' ? Promise.resolve() : undefined;
+      };
+      Object.defineProperty(Element.prototype, prop, { ...descriptor, value: maskNative(request) });
+    }
+    if (typeof ShadowRoot !== 'undefined') {
+      for (const prop of ['fullscreenElement', 'webkitFullscreenElement']) {
+        if (!(prop in ShadowRoot.prototype)) continue;
+        installForcedGetter(ShadowRoot.prototype, 'shadow', prop, (root, found) =>
+          simulatedTarget(root) || nativeValue(root, found));
+      }
+    }
+    originalAddEvent.call(window, 'keydown', handleFullscreenEscape, true);
+    originalAddEvent.call(window, 'pagehide', () => setSimulatedFullscreen(null), true);
+  }
+
+  function handleFullscreenEscape(event) {
+    if (!event.isTrusted || event.key !== 'Escape' || event.repeat) return;
+    if (state.simulatedElement) {
+      // Players can handle Esc themselves. Give their handlers the current
+      // state and never exit a new request made in the same key event.
+      const revision = simulationRevision;
+      setTimeout(() => {
+        if (revision === simulationRevision) setSimulatedFullscreen(null);
+      }, 0);
+      return;
+    }
+    if (!featureEnabled('holdFullscreen')) return;
+    const hold = state.fullscreenHold;
+    if (hold.masking) {
+      releaseFullscreenHold(true);
+      return;
+    }
+    // The browser normally handles Esc itself. If it delivered the key to a
+    // player instead, let the player's exit run first. Never pop a second layer.
+    const current = readNativeFullscreenElement(document);
+    if (!current || !nativeExitFullscreen) return;
+    setTimeout(() => {
+      if (!featureEnabled('holdFullscreen') || hold.exitRequested || readNativeFullscreenElement(document) !== current) return;
+      hold.exitRequested = true;
+      nativeExitFullscreen.call(document).catch(() => { hold.exitRequested = false; });
+    }, 0);
+  }
+
   function captureViewport() {
     const viewport = {};
     ['innerWidth', 'innerHeight', 'outerWidth', 'outerHeight'].forEach((prop) => {
@@ -786,7 +966,7 @@
     const native = readNativeFullscreenElement(doc || document);
     if (!native) return false;
     const hold = state.fullscreenHold;
-    if (!hold.engaged || hold.masking) {
+    if (!hold.engaged || hold.masking || hold.element !== native) {
       hold.exitRequested = false;
       hold.suppressed.clear();
     }
@@ -816,12 +996,15 @@
   }
 
   // Tell page listeners about an exit they missed while the hold masked it.
-  function announceFullscreenExit(types) {
-    types.forEach((type) => {
+  function announceFullscreenExit(missed) {
+    missed.forEach(([type, target]) => {
       try {
         const event = new Event(type, { bubbles: true, composed: true });
         observedFullscreenEvents.add(event);
-        document.dispatchEvent(event);
+        // A player may listen only on its container. Replaying at document
+        // would leave that player showing its fullscreen controls indefinitely.
+        const receiver = target?.isConnected && target.ownerDocument === document ? target : document;
+        receiver.dispatchEvent(event);
       } catch (err) {
         // ignore
       }
@@ -845,7 +1028,7 @@
     if (!featureEnabled('holdFullscreen')) return false;
     if (rememberFullscreen(document)) return false;
     if (!hold.engaged) return false;
-    if (!hold.exitRequested && pageAway()) {
+    if (!hold.exitRequested && hold.element.isConnected !== false && pageAway()) {
       hold.masking = true;
       return true;
     }
@@ -856,9 +1039,14 @@
   function observeFullscreenEvent(event) {
     if (!event || event.isTrusted === false || observedFullscreenEvents.has(event)) return;
     observedFullscreenEvents.add(event);
+    if (state.simulatedElement && readNativeFullscreenElement(document)) {
+      simulationRevision += 1;
+      fullscreenObserver?.disconnect();
+      state.simulatedElement = null;
+    }
     if (!syncFullscreenHold(false)) return;
     maskedFullscreenEvents.add(event);
-    state.fullscreenHold.suppressed.add(String(event.type).toLowerCase());
+    state.fullscreenHold.suppressed.set(event.type, originalTarget(event));
   }
 
   function shouldBlockFullscreenChange(event) {
@@ -873,6 +1061,12 @@
   }
 
   function watchPagePresence() {
+    // Markup handlers (including <body onblur>, which aliases window.onblur)
+    // bypass property setters. Adopt them before target-phase delivery.
+    VISIBILITY_EVENTS.forEach((type) => {
+      if (ELEMENT_FOCUS_EVENTS.has(type)) originalAddEvent.call(window, type, observeControlFocus, true);
+      originalAddEvent.call(window, type, adoptInlineHandlers, true);
+    });
     const recheck = (event) => {
       if (event?.isTrusted === false || !state.fullscreenHold.engaged) return;
       syncFullscreenHold(false);
@@ -882,7 +1076,7 @@
     }, true);
     originalAddEvent.call(window, 'focus', (event) => {
       if (event?.isTrusted === false) return;
-      state.windowBlurred = false;
+      if (event.target === window) state.windowBlurred = false;
       recheck(event);
     }, true);
     originalAddEvent.call(window, 'visibilitychange', recheck, true);
@@ -922,9 +1116,12 @@
   }
 
   function installFullscreenHold() {
-    ['fullscreenElement', 'webkitFullscreenElement', 'mozFullScreenElement', 'msFullscreenElement'].forEach((prop) => {
+    installFullscreenSimulation();
+    ['fullscreenElement', 'webkitFullscreenElement', 'webkitCurrentFullScreenElement', 'mozFullScreenElement', 'msFullscreenElement'].forEach((prop) => {
+      if (!(prop in Document.prototype)) return;
       installForcedGetter(Document.prototype, 'document', prop, (receiver, found) => {
         const native = nativeValue(receiver, found);
+        if (receiver === document && state.simulatedElement) return simulatedTarget(document) || native;
         if (!featureEnabled('holdFullscreen')) return native;
         if (native) {
           rememberFullscreen(receiver);
@@ -934,8 +1131,10 @@
       });
     });
     ['fullscreen', 'webkitIsFullScreen', 'mozFullScreen'].forEach((prop) => {
+      if (!(prop in Document.prototype)) return;
       installForcedGetter(Document.prototype, 'document', prop, (receiver, found) => {
         const native = nativeValue(receiver, found);
+        if (receiver === document && simulatedTarget(document)) return true;
         if (!featureEnabled('holdFullscreen')) return native;
         if (native) {
           rememberFullscreen(receiver);
@@ -944,21 +1143,33 @@
         return heldFullscreenElement(receiver) ? true : native;
       });
     });
+    if ('fullScreen' in window) {
+      installForcedGetter(window, 'window', 'fullScreen', (receiver, found) =>
+        simulatedTarget(document) ? true : nativeValue(receiver, found));
+    }
     ['innerWidth', 'innerHeight', 'outerWidth', 'outerHeight'].forEach((prop) => {
       if (!findPropertyDescriptor(window, prop)) return;
       installForcedGetter(window, 'window', prop, (receiver, found) => {
         const native = nativeValue(receiver, found);
+        if (state.simulatedElement && simulatedTarget(document)) {
+          const size = prop.endsWith('Width') ? window.screen?.width : window.screen?.height;
+          if (size > 0) return size;
+        }
         if (!featureEnabled('holdFullscreen') || !state.fullscreenHold.engaged) return native;
         if (readNativeFullscreenElement(document) || !heldFullscreenElement(document)) return native;
         const held = state.fullscreenHold.viewport?.[prop];
         return typeof held === 'number' ? held : native;
       });
     });
-    ['exitFullscreen', 'webkitExitFullscreen', 'mozCancelFullScreen', 'msExitFullscreen'].forEach((prop) => {
+    ['exitFullscreen', 'webkitExitFullscreen', 'webkitCancelFullScreen', 'mozCancelFullScreen', 'msExitFullscreen'].forEach((prop) => {
       const found = findPropertyDescriptor(Document.prototype, prop);
       if (typeof found?.value !== 'function' || found.configurable === false) return;
       const original = found.value;
       const wrapped = function specterExitFullscreen(...args) {
+        if (this === document && state.simulatedElement) {
+          setSimulatedFullscreen(null);
+          return prop === 'exitFullscreen' ? Promise.resolve() : undefined;
+        }
         const hold = state.fullscreenHold;
         if (this === document && featureEnabled('holdFullscreen') && hold.engaged) {
           // A page exit is deliberate. If only the hold still reports fullscreen,
@@ -969,6 +1180,9 @@
             if (reported) return prop === 'exitFullscreen' ? Promise.resolve() : undefined;
           } else {
             hold.exitRequested = true;
+            const result = original.apply(this, args);
+            result?.catch(() => { hold.exitRequested = false; });
+            return result;
           }
         }
         return original.apply(this, args);
@@ -1058,8 +1272,10 @@
       ...(payload || {})
     };
     state.awaitingConfig = false;
+    state.config.simulateFullscreen = Boolean(state.config.spoofingEnabled && state.config.simulateFullscreen);
     state.blockEvents = Boolean(state.config.blockEvents && state.config.spoofingEnabled);
     state.elementBlocking = Boolean(state.config.spoofingEnabled && state.config.elementFocusBlocking);
+    if (!state.config.simulateFullscreen) setSimulatedFullscreen(null);
     if (!state.config.holdFullscreen) releaseFullscreenHold(false);
     else rememberFullscreen(document);
     scheduleFakeActivity();
@@ -1114,6 +1330,7 @@
     watchPagePresence();
     installClipboardGuard();
     spoofHasFocus();
+    guardVisibilityTimeline();
     setupLifecycle();
     window.addEventListener(channels.config, (event) => {
       if (!event || !event.detail) return;

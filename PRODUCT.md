@@ -20,7 +20,8 @@ Privacy-conscious browser users who want clear control over how sites perceive b
 - Global protection and per-tab protection controls.
 - Immediate on/off lifecycle behavior without requiring a manual page reload where supported.
 - Visibility, focus, and fullscreen state handling across supported browser families.
-- While protection is on, pages keep their fullscreen report when fullscreen ends while the user is in another tab or window, until the user returns. Deliberate exits are always reported. Pages cannot block copy, cut, or paste events or the edit menu; shortcut keys stay with the page. Pages that do the clipboard work themselves, such as rich editors and chat apps, still handle it.
+- Protected pages see successful fullscreen requests without a window change by default. Simulation lasts across tab switches until the user presses Esc, the page exits, the element is removed, or protection or simulation is disabled. With simulation off, a real fullscreen exit while away can be held until the user returns. Deliberate exits are reported to the player.
+- Pages cannot block copy, cut, or paste events or the edit menu. Shortcut keys stay with the page. Pages that do the clipboard work themselves, such as rich editors and chat apps, still handle it.
 - Site exceptions and temporary pauses.
 - Synthetic activity and decoy timing controls.
 - Optional local event logs and site-activity summaries.

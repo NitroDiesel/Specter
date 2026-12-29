@@ -185,6 +185,17 @@ test('destroyed Firefox-family frames stop bridge retries without throwing', () 
   assert.equal(harness.timers.size, 0);
 });
 
+test('a restored tab refreshes native fullscreen state and protection policy', () => {
+  const harness = createContentHarness();
+  assert.equal(harness.sentMessages[0].fullscreen, false);
+  harness.window.dispatchEvent(Object.assign(new FakeEvent('pageshow'), { persisted: false }));
+  assert.equal(harness.sentMessages.length, 1);
+  harness.document.fullscreenElement = {};
+  harness.window.dispatchEvent(Object.assign(new FakeEvent('pageshow'), { persisted: true }));
+  assert.equal(harness.sentMessages.at(-1).type, 'specter:content-ready');
+  assert.equal(harness.sentMessages.at(-1).fullscreen, true);
+});
+
 test('fullscreen notice reflects the resolved pause policy, not protection being enabled', () => {
   const harness = createContentHarness();
   harness.document.fullscreenElement = {};

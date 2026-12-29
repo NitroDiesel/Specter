@@ -126,6 +126,7 @@ function createHarness(storage = {}, options = {}) {
     queueSettingsSave,
     flushQueuedSettings,
     flushTabStatePersist,
+    toggleGlobal,
     toggleTabOverride,
     pushConfigToTab,
     tabConfigForContent,
@@ -262,10 +263,37 @@ test('settings export and import include fullscreen pause', async () => {
   assert.equal((await api.ensureSettings()).pauseInFullscreen, true);
 });
 
+test('fullscreen simulation defaults on, round-trips and follows global, site and tab controls', async () => {
+  const { api } = createHarness({ settings: { lastSchema: 3, holdFullscreen: false } });
+  const url = 'https://example.com/watch';
+  const enabled = async () => (await api.tabConfigForContent(9, url)).config.simulateFullscreen;
+  assert.equal(await enabled(), true);
+  const optedOut = createHarness({ settings: { lastSchema: 4, simulateFullscreen: false } });
+  assert.equal((await optedOut.api.ensureSettings()).simulateFullscreen, false);
+  assert.equal((await api.ensureSettings()).holdFullscreen, false);
+  await api.updateSettings({ simulateFullscreen: true });
+  const exported = await api.handleExport('json');
+  assert.equal(await enabled(), true);
+  await api.updateSettings({ simulateFullscreen: false });
+  await api.handleImport(exported);
+  assert.equal(await enabled(), true);
+  await assert.rejects(api.handleImport('{"simulateFullscreen":"false"}'), /must be true or false/);
+  await api.toggleGlobal(false);
+  assert.equal(await enabled(), false);
+  await api.toggleGlobal(true);
+  api.tabState.set(9, { override: 'force-off', url });
+  assert.equal(await enabled(), false);
+  api.tabState.set(9, { override: 'force-on', url });
+  assert.equal(await enabled(), true);
+  await api.addAllowlistEntry('example.com', 'domain');
+  assert.equal(await enabled(), false);
+});
+
 test('fullscreen hold and clipboard stay on during a fullscreen pause', async () => {
   const { api } = createHarness();
   const settings = await api.ensureSettings();
   assert.equal(settings.pauseInFullscreen, false);
+  assert.equal(settings.simulateFullscreen, true);
   assert.equal(settings.holdFullscreen, true);
   assert.equal(settings.allowClipboard, true);
 
@@ -344,6 +372,20 @@ function sendRuntimeMessage(harness, message, sender) {
     if (!keepChannel) reject(new Error('Message channel closed before async response'));
   });
 }
+
+test('navigation clears a stale native fullscreen pause only for a windowed top document', async () => {
+  const harness = createHarness();
+  const tab = { id: 3, url: 'https://example.com/new' };
+  await harness.api.updateSettings({ pauseInFullscreen: true });
+  harness.api.tabState.set(3, { pausedReason: 'fullscreen', override: 'force-on' });
+  const ready = async (frameId, fullscreen) => (await sendRuntimeMessage(harness,
+    { type: 'specter:content-ready', fullscreen }, { tab, frameId })).result.config;
+  assert.equal((await ready(7, false)).pausedReason, 'fullscreen');
+  assert.equal((await ready(0, true)).pausedReason, 'fullscreen');
+  assert.equal((await ready(0, false)).simulateFullscreen, true);
+  assert.equal(harness.api.tabState.get(3).override, 'force-on');
+  assert.equal(harness.sentTabMessages.at(-1).message.config.pausedReason, null);
+});
 
 test('page-forged metrics are ignored while activity logging is off', async () => {
   const harness = createHarness();
@@ -438,7 +480,7 @@ test('schema 2 defaults migrate to the new interface defaults while custom choic
   const migrated = await untouched.api.ensureSettings();
   assert.equal(migrated.theme.seed, '#1b4ed8');
   assert.equal(migrated.font, 'system');
-  assert.equal(migrated.lastSchema, 3);
+  assert.equal(migrated.lastSchema, 4);
 
   const custom = createHarness({ settings: { lastSchema: 2, theme: { mode: 'dark', seed: '#ff0066' }, font: 'mono' } });
   const kept = await custom.api.ensureSettings();

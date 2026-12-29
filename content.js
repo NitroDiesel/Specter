@@ -187,7 +187,8 @@
 
   function requestInitialConfig() {
     const operation = ++state.configOperation;
-    sendMessage({ type: 'specter:content-ready' }).then((payload) => {
+    const fullscreen = Boolean(document.fullscreenElement || document.webkitFullscreenElement);
+    sendMessage({ type: 'specter:content-ready', fullscreen }).then((payload) => {
       if (operation !== state.configOperation) return;
       if (!payload || !payload.config) return;
       if (!state.channels && payload.channels) {
@@ -294,6 +295,12 @@
   connectMainWorldBridge();
   initFullscreenListeners();
   initSPANavigationDetection();
+  window.addEventListener('pageshow', (event) => {
+    if (event.persisted) {
+      handleFullscreenChange();
+      requestInitialConfig();
+    }
+  });
   startInitialConfig();
 
   api.runtime.onMessage.addListener((message) => {

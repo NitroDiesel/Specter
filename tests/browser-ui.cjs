@@ -42,6 +42,41 @@ const { chromium } = require('playwright');
     await options.goto(`${base}/options/options.html#protection`);
     const version = JSON.parse(fs.readFileSync(path.join(root, 'manifest.json'), 'utf8')).version;
     await options.waitForFunction((expected) => document.getElementById('aboutVersion').textContent === expected, version);
+    const simulate = options.locator('#simulateFullscreenSwitch');
+    await options.emulateMedia({ reducedMotion: 'reduce', colorScheme: 'light' });
+    await simulate.focus();
+    assert.equal(await simulate.getAttribute('aria-checked'), 'true');
+    assert.equal((await send(options, { type: 'specter:get-settings' })).settings.simulateFullscreen, true);
+    const requestWindowed = async () => {
+      const result = await target.evaluate(async () => {
+        const player = document.querySelector('h1');
+        const changed = new Promise((resolve) => player.addEventListener('fullscreenchange', () => {
+          resolve([document.fullscreenElement === player, player.matches(':fullscreen'), innerHeight === screen.height]);
+        }, { once: true }));
+        await player.requestFullscreen();
+        return changed;
+      });
+      assert.deepEqual(result, [true, false, true]);
+    };
+    await requestWindowed();
+    await target.evaluate(() => document.exitFullscreen());
+    await target.waitForFunction(() => document.fullscreenElement === null);
+    await requestWindowed();
+    await target.keyboard.press('Escape');
+    await target.waitForFunction(() => document.fullscreenElement === null);
+    await requestWindowed();
+    for (const [width, colorScheme] of [[1100, 'light'], [720, 'dark'], [390, 'light']]) {
+      await options.setViewportSize({ width, height: 960 });
+      await options.emulateMedia({ colorScheme });
+      assert.ok(await options.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+      await capture(options, `protection-${width}`);
+    }
+    await simulate.press('Space');
+    await settle(options);
+    assert.equal(await simulate.getAttribute('aria-checked'), 'false');
+    await target.waitForFunction(() => document.fullscreenElement === null);
+    await options.setViewportSize({ width: 1440, height: 960 });
+    await options.emulateMedia({ reducedMotion: 'no-preference', colorScheme: 'light' });
     await options.locator('[data-mode-value="advanced"]').click();
     await options.locator('#fakeMin').fill('1750');
     await options.locator('#loggingSwitch').click();

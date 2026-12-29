@@ -149,8 +149,9 @@ const DEFAULT_SETTINGS = {
   autoReloadOnActivation: false,
   pauseInFullscreen: false,
   holdFullscreen: true,
+  simulateFullscreen: true,
   allowClipboard: true,
-  lastSchema: 3
+  lastSchema: 4
 };
 
 // Schema 3 replaced the Chromatic Registration defaults with the T3-style
@@ -403,6 +404,10 @@ function migrateSettings(existing) {
   merged.holdFullscreen = typeof existing.holdFullscreen === 'boolean'
     ? existing.holdFullscreen
     : next.holdFullscreen;
+  // Schema 4 defaults to a windowed response, preserving an explicit opt-out.
+  merged.simulateFullscreen = typeof existing.simulateFullscreen === 'boolean'
+    ? existing.simulateFullscreen
+    : next.simulateFullscreen;
   merged.allowClipboard = typeof existing.allowClipboard === 'boolean'
     ? existing.allowClipboard
     : next.allowClipboard;
@@ -595,6 +600,7 @@ async function buildTabContext(tabId, url) {
     autoReloadOnActivation: settings.autoReloadOnActivation,
     globalEnabled: settings.globalEnabled,
     holdFullscreen: Boolean(settings.holdFullscreen && surfaceChannels),
+    simulateFullscreen: Boolean(settings.simulateFullscreen && spoofingEnabled),
     allowClipboard: Boolean(settings.allowClipboard && surfaceChannels),
     badge
   };
@@ -614,6 +620,7 @@ async function tabConfigForContent(tabId, url) {
     elementFocusBlocking: settings.elementFocusBlocking,
     autoReloadOnActivation: settings.autoReloadOnActivation,
     holdFullscreen: context.holdFullscreen,
+    simulateFullscreen: context.simulateFullscreen,
     allowClipboard: context.allowClipboard,
     tabId,
     pausedReason: context.pausedReason,
@@ -972,6 +979,9 @@ async function updateSettings(partial) {
   if (typeof partial.holdFullscreen === 'boolean') {
     settings.holdFullscreen = partial.holdFullscreen;
   }
+  if (typeof partial.simulateFullscreen === 'boolean') {
+    settings.simulateFullscreen = partial.simulateFullscreen;
+  }
   if (typeof partial.allowClipboard === 'boolean') {
     settings.allowClipboard = partial.allowClipboard;
   }
@@ -999,6 +1009,7 @@ async function handleExport(kind) {
       autoReloadOnActivation: settings.autoReloadOnActivation,
       pauseInFullscreen: settings.pauseInFullscreen,
       holdFullscreen: settings.holdFullscreen,
+      simulateFullscreen: settings.simulateFullscreen,
       allowClipboard: settings.allowClipboard,
       allowlist: settings.allowlist,
       logs: settings.logs,
@@ -1034,7 +1045,7 @@ async function handleImport(data) {
     throw new Error('Malformed import payload');
   }
   validateSettingsPayload(parsed);
-  const known = ['allowlist', 'logs', 'heatmap', 'globalEnabled', 'activityLogging', 'telemetryEnabled', 'fakeActivity', 'decoyTiming', 'theme', 'font', 'fontFamily', 'elementFocusBlocking', 'autoReloadOnActivation', 'pauseInFullscreen', 'holdFullscreen', 'allowClipboard'];
+  const known = ['allowlist', 'logs', 'heatmap', 'globalEnabled', 'activityLogging', 'telemetryEnabled', 'fakeActivity', 'decoyTiming', 'theme', 'font', 'fontFamily', 'elementFocusBlocking', 'autoReloadOnActivation', 'pauseInFullscreen', 'holdFullscreen', 'simulateFullscreen', 'allowClipboard'];
   if (!known.some((key) => Object.hasOwn(parsed, key))) throw new Error('This file contains no Specter settings.');
   // Validate before touching the cached settings so a rejected import is atomic.
   const settings = clone(await ensureSettings());
@@ -1077,6 +1088,9 @@ async function handleImport(data) {
   }
   if (typeof parsed.holdFullscreen === 'boolean') {
     settings.holdFullscreen = parsed.holdFullscreen;
+  }
+  if (typeof parsed.simulateFullscreen === 'boolean') {
+    settings.simulateFullscreen = parsed.simulateFullscreen;
   }
   if (typeof parsed.allowClipboard === 'boolean') {
     settings.allowClipboard = parsed.allowClipboard;
@@ -1121,7 +1135,7 @@ async function handleImport(data) {
 function validateSettingsPayload(payload) {
   const record = (value) => value !== null && typeof value === 'object' && !Array.isArray(value);
   if (!record(payload)) throw new Error('Settings must be a JSON object.');
-  for (const key of ['globalEnabled', 'activityLogging', 'telemetryEnabled', 'elementFocusBlocking', 'autoReloadOnActivation', 'pauseInFullscreen', 'holdFullscreen', 'allowClipboard']) {
+  for (const key of ['globalEnabled', 'activityLogging', 'telemetryEnabled', 'elementFocusBlocking', 'autoReloadOnActivation', 'pauseInFullscreen', 'holdFullscreen', 'simulateFullscreen', 'allowClipboard']) {
     if (Object.hasOwn(payload, key) && typeof payload[key] !== 'boolean') throw new Error(`${key} must be true or false.`);
   }
   for (const key of ['fakeActivity', 'decoyTiming', 'theme']) {
@@ -1282,8 +1296,18 @@ api.runtime.onMessage.addListener((message, sender, sendResponse) => {
         return false;
       }
       const url = sender.tab.url;
-      tabState.set(tabId, { ...(tabState.get(tabId) || {}), url });
       respond((async () => {
+        await tabStateReady;
+        const entry = { ...(tabState.get(tabId) || {}), url };
+        // Navigation can destroy the old player before its exit event reaches
+        // the worker. Only the top document can clear that tab-wide pause.
+        const clearPause = sender.frameId === 0 && message.fullscreen === false && entry.pausedReason === 'fullscreen';
+        if (clearPause) entry.pausedReason = null;
+        tabState.set(tabId, entry);
+        if (clearPause) {
+          queueTabStatePersist();
+          await pushConfigToTab(tabId);
+        }
         const { config, context } = await tabConfigForContent(tabId, url);
         return { config, context };
       })());

@@ -28,11 +28,18 @@ The interface pairs a uBlock Origin-style layout (a popup with one power button 
 
 - Global and per-tab protection controls
 - Time-limited or permanent site exceptions
+- Windowed fullscreen simulation for protected pages, including video players
 - Optional local event log and site activity view
 - Configurable focus-event handling, reload behavior, synthetic activity, and decoy timing
 - JSON settings backup and restore, plus JSON/CSV event export
 - Keyboard shortcuts for global and active-tab controls
 - Local fonts, icons, and assets with no runtime CDN dependency
+
+## Fullscreen
+
+**Dashboard → Protection → Simulate fullscreen** is on by default. When a protected page requests fullscreen, Specter reports success and the requested element while your browser stays windowed. The report survives tab switches. Use the player's exit button or press Esc to clear it. Turning off simulation or protection also clears it.
+
+For real fullscreen, turn off **Simulate fullscreen**. **Keep fullscreen state** can then delay a real fullscreen exit while you're away and deliver it to the player when you return. **Pause in fullscreen** applies only to real browser fullscreen.
 
 ## Privacy
 
@@ -118,7 +125,7 @@ scripts/               Validation and release packaging
 ## Limitations
 
 - Browser-internal pages and extension stores block content-script injection.
-- Websites can use signals outside the visibility and focus APIs Specter controls.
+- Websites can still observe signals such as background timer throttling, CSS `:fullscreen`, layout measurements, and whether a change event is trusted. Browser fullscreen shortcuts and page-defined theater layouts are independent of the Fullscreen API.
 - Extension behavior may conflict with a site's terms or expected operation; users are responsible for where they enable it.
 - Headless Chromium commonly disables Manifest V3 extensions.
 

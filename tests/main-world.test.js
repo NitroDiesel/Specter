@@ -94,7 +94,20 @@ class FakeAbortController {
 }
 function createMainWorld() {
   class LocalEventTarget extends FakeEventTarget {}
-  class LocalElement extends LocalEventTarget {}
+  class LocalElement extends LocalEventTarget {
+    constructor() {
+      super();
+      this.ownerDocument = document;
+      this.isConnected = true;
+    }
+
+    getRootNode() { return this.ownerDocument; }
+
+    requestFullscreen() {
+      fullscreen.requestCalls += 1;
+      return Promise.resolve('native');
+    }
+  }
   class LocalDocumentFragment extends LocalEventTarget {}
   // The native page state: hidden and unfocused unless a test brings it forward.
   const page = { hidden: true, focused: false };
@@ -156,11 +169,25 @@ function createMainWorld() {
     active: false,
     innerWidth: 800,
     innerHeight: 600,
+    requestCalls: 0,
     exitCalls: 0
   };
   document.defaultView = window;
   window.window = window;
   window.document = document;
+  window.screen = { width: 1920, height: 1080 };
+  window.Performance = class {
+    constructor(entries) { this.entries = entries; }
+    getEntries() { return this.entries.slice(); }
+    getEntriesByType(type) { return this.entries.filter((entry) => entry.entryType === type); }
+    getEntriesByName(name) { return this.entries.filter((entry) => entry.name === name); }
+  };
+  window.PerformanceObserverEntryList = class extends window.Performance {};
+  window.PerformanceObserver = class {
+    static supportedEntryTypes = ['mark', 'visibility-state'];
+    constructor(callback) { this.callback = callback; }
+    takeRecords() { return this.pending.splice(0); }
+  };
   Object.defineProperty(LocalDocument.prototype, 'fullscreenElement', {
     configurable: true,
     enumerable: true,
@@ -604,6 +631,40 @@ test('element focus listeners follow focus-blocking toggles without a reload', (
   assert.equal(propertyFocusEvents, 1);
 });
 
+test('tab focus pairs and replaced inline handlers are protected without losing normal input events', () => {
+  const { window, document, Element, Event, page } = createMainWorld();
+  const field = new Element();
+  let calls = 0;
+  field.addEventListener('blur', () => calls++, { once: true });
+  field.addEventListener('focus', () => calls++);
+  field._onblur = () => calls++;
+  const fire = (type) => {
+    const event = new Event(type);
+    event.composedPath = () => [field, window];
+    // The fake dispatcher has no capture phase. Invoke the window observers
+    // with the original target, then deliver to the control.
+    event.target = field;
+    for (const { listener } of window.listeners.get(type)) listener(event);
+    field.dispatchEvent(event);
+  };
+  applyMainWorldConfig(window, document, { spoofingEnabled: true, blockEvents: true });
+  fire('blur');
+  field._onblur = () => { calls += 10; };
+  fire('focusout');
+  page.focused = true;
+  fire('focus');
+  fire('focusin');
+  assert.equal(calls, 0);
+  fire('blur');
+  assert.equal(calls, 11);
+  fire('focus');
+  assert.equal(calls, 12);
+  applyMainWorldConfig(window, document, { spoofingEnabled: false });
+  page.focused = false;
+  fire('blur');
+  assert.equal(calls, 22);
+});
+
 test('visibility and focus APIs restore native values whenever protection is off', () => {
   const { window, document } = createMainWorld();
   let channels;
@@ -630,6 +691,29 @@ test('visibility and focus APIs restore native values whenever protection is off
   assert.equal(document.hidden, true);
   assert.equal(document.visibilityState, 'hidden');
   assert.equal(document.hasFocus(), false);
+});
+
+test('timeline reads and live observers omit tab switches and preserve unrelated entries', () => {
+  const { window, document } = createMainWorld();
+  const initial = { entryType: 'visibility-state', name: 'visible', startTime: 0 };
+  const away = { entryType: 'visibility-state', name: 'hidden', startTime: 80 };
+  const back = { entryType: 'visibility-state', name: 'visible', startTime: 120 };
+  const mark = { entryType: 'mark', name: 'hidden', startTime: 111 };
+  const all = [initial, away, mark, back];
+  const timeline = new window.Performance(all);
+  const seen = [];
+  const observer = new window.PerformanceObserver((list) => seen.push(list.getEntries()));
+  for (const enabled of [true, false, true]) {
+    applyMainWorldConfig(window, document, { spoofingEnabled: enabled, blockEvents: enabled });
+    assert.deepEqual(timeline.getEntries(), enabled ? [initial, mark] : all);
+    assert.deepEqual(timeline.getEntriesByType('visibility-state'), enabled ? [initial] : [initial, away, back]);
+    assert.deepEqual(timeline.getEntriesByName('hidden'), enabled ? [mark] : [away, mark]);
+    observer.pending = [away, mark];
+    assert.deepEqual(observer.takeRecords(), enabled ? [mark] : [away, mark]);
+    observer.callback(new window.PerformanceObserverEntryList([away]));
+    observer.callback(new window.PerformanceObserverEntryList([mark, back]));
+    assert.deepEqual(seen.splice(0), enabled ? [[mark]] : [[away], [mark, back]]);
+  }
 });
 
 test('managed listeners preserve removal, once, and abort behavior', () => {
@@ -740,6 +824,103 @@ function fullscreenWorld() {
 }
 
 const tick = () => new Promise((resolve) => setImmediate(resolve));
+
+test('early fullscreen requests stay windowed and a disabled policy clears them', async () => {
+  const { window, document, Element, fullscreen } = createMainWorld();
+  const target = new Element();
+  await target.requestFullscreen();
+  assert.equal(fullscreen.requestCalls, 0);
+  assert.equal(document.fullscreenElement, target);
+  applyMainWorldConfig(window, document, { spoofingEnabled: false, simulateFullscreen: false });
+  assert.equal(document.fullscreenElement, null);
+  assert.equal(await target.requestFullscreen(), 'native');
+});
+
+test('simulated fullscreen stays windowed, survives tab changes and exits cleanly', async () => {
+  const { window, document, Element, Event, fullscreen, timers, leave, comeBack } = fullscreenWorld();
+  const target = new Element();
+  const changes = [];
+  const flush = () => { while (timers.length) timers.shift()(); };
+  target.addEventListener('fullscreenchange', () => changes.push(document.fullscreenElement));
+  const apply = (enabled) => applyMainWorldConfig(window, document, {
+    spoofingEnabled: enabled, blockEvents: enabled, simulateFullscreen: enabled, holdFullscreen: enabled
+  });
+  assert.equal(await target.requestFullscreen(), 'native');
+  for (const exit of ['api', 'escape', 'disable']) {
+    apply(true);
+    await target.requestFullscreen();
+    assert.equal(document.fullscreenElement, target);
+    assert.equal(document.fullscreen, true);
+    assert.equal(window.innerHeight, 1080);
+    assert.equal(fullscreen.innerHeight, 600);
+    assert.equal(fullscreen.element, null);
+    assert.equal(changes.length, 0);
+    flush();
+    leave('tab');
+    comeBack('tab');
+    assert.equal(document.fullscreenElement, target);
+    if (exit === 'api') await document.exitFullscreen();
+    if (exit === 'escape') window.dispatchEvent(Object.assign(new Event('keydown'), { key: 'Escape' }));
+    if (exit === 'disable') apply(false);
+    flush();
+    assert.equal(document.fullscreenElement, null);
+    assert.equal(document.fullscreen, false);
+    assert.equal(window.innerHeight, 600);
+    assert.deepEqual(changes.splice(0), [target, null]);
+  }
+  assert.equal(fullscreen.requestCalls, 1);
+  assert.equal(fullscreen.exitCalls, 0);
+  assert.equal(await target.requestFullscreen(), 'native');
+  apply(true);
+  await target.requestFullscreen();
+  target.isConnected = false;
+  assert.equal(document.fullscreenElement, null);
+  await assert.rejects(target.requestFullscreen(), /Invalid fullscreen element/);
+});
+
+test('a player can exit on Escape without a second exit or a stale change notification', async () => {
+  const { window, document, Element, Event, fullscreen, timers } = createMainWorld();
+  const player = new Element();
+  const changes = [];
+  const flush = () => { while (timers.length) timers.shift()(); };
+  player.addEventListener('fullscreenchange', () => changes.push(document.fullscreenElement));
+  window.addEventListener('keydown', () => document.exitFullscreen());
+  await player.requestFullscreen();
+  flush();
+  window.dispatchEvent(Object.assign(new Event('keydown'), { key: 'Escape' }));
+  flush();
+  assert.equal(fullscreen.exitCalls, 0);
+  assert.deepEqual(changes.splice(0), [player, null]);
+  await player.requestFullscreen();
+  await document.exitFullscreen();
+  flush();
+  assert.deepEqual(changes, [null]);
+  await player.requestFullscreen();
+  window.dispatchEvent(Object.assign(new Event('keydown'), { key: 'Escape' }));
+  await player.requestFullscreen();
+  flush();
+  assert.equal(document.fullscreenElement, player);
+  assert.deepEqual(changes, [null, player]);
+});
+
+test('Escape falls back to native exit only if the player has not already exited', async () => {
+  const { window, document, Event, timers, enter, exit, fullscreen } = fullscreenWorld();
+  const escape = (trusted) => window.dispatchEvent(Object.assign(new Event('keydown', { trusted }), { key: 'Escape' }));
+  const flush = () => timers.splice(0).forEach((callback) => callback());
+  enter();
+  escape(false);
+  flush();
+  assert.equal(fullscreen.exitCalls, 0);
+  escape(true);
+  await document.exitFullscreen();
+  flush();
+  assert.equal(fullscreen.exitCalls, 1);
+  exit();
+  enter();
+  escape(true);
+  flush();
+  assert.equal(fullscreen.exitCalls, 2);
+});
 
 test('a user exit from fullscreen reaches the page and allows re-entry', () => {
   const { window, document, player, pageEvents, enter, exit } = fullscreenWorld();
@@ -1188,6 +1369,7 @@ test('element-level fullscreenchange listeners follow the same hold rules', () =
   assert.equal(document.fullscreenElement, player);
   comeBack('tab');
   assert.equal(document.fullscreenElement, null);
+  assert.deepEqual(seen, [player, null, player, null], 'the player receives its delayed exit');
 });
 
 test('the edit menu override covers only text fields, including inside shadow DOM', () => {

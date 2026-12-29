@@ -26,6 +26,7 @@ const refs = {
   autoReloadSwitch: document.getElementById('autoReloadSwitch'),
   fullscreenPauseSwitch: document.getElementById('fullscreenPauseSwitch'),
   holdFullscreenSwitch: document.getElementById('holdFullscreenSwitch'),
+  simulateFullscreenSwitch: document.getElementById('simulateFullscreenSwitch'),
   clipboardSwitch: document.getElementById('clipboardSwitch'),
   allowTable: document.querySelector('#allowlistTable tbody'),
   fakeForm: document.getElementById('fakeActivityForm'),
@@ -172,6 +173,7 @@ function renderHero() {
   setSwitch(refs.autoReloadSwitch, settings.autoReloadOnActivation);
   setSwitch(refs.fullscreenPauseSwitch, settings.pauseInFullscreen);
   setSwitch(refs.holdFullscreenSwitch, settings.holdFullscreen);
+  setSwitch(refs.simulateFullscreenSwitch, settings.simulateFullscreen);
   setSwitch(refs.clipboardSwitch, settings.allowClipboard);
 }
 
@@ -580,9 +582,20 @@ async function toggleHoldFullscreen() {
     const updated = await sendMessage({ type: 'specter:update-settings', payload: { holdFullscreen: !state.settings.holdFullscreen } });
     state.settings = updated;
     renderHero();
-    toast(updated.holdFullscreen ? 'Fullscreen state held' : 'Fullscreen state follows the browser');
+    toast(updated.holdFullscreen ? 'Fullscreen hold turned on' : 'Fullscreen hold turned off');
   } catch (error) {
     toast(error.message || 'Couldn’t change fullscreen state. Try again.');
+  }
+}
+
+async function toggleSimulateFullscreen() {
+  try {
+    const payload = { simulateFullscreen: !state.settings.simulateFullscreen };
+    state.settings = await sendMessage({ type: 'specter:update-settings', payload });
+    renderHero();
+    toast(state.settings.simulateFullscreen ? 'Fullscreen simulation turned on' : 'Fullscreen simulation turned off');
+  } catch (error) {
+    toast(error.message || 'Couldn’t change fullscreen simulation. Try again.');
   }
 }
 
@@ -945,6 +958,7 @@ function bindEvents() {
   refs.autoReloadSwitch?.addEventListener('click', (event) => { if (event.type === 'submit') event.preventDefault(); runMutation(() => toggleAutoReload(event)); });
   refs.fullscreenPauseSwitch?.addEventListener('click', (event) => { if (event.type === 'submit') event.preventDefault(); runMutation(() => toggleFullscreenPause(event)); });
   refs.holdFullscreenSwitch?.addEventListener('click', (event) => { if (event.type === 'submit') event.preventDefault(); runMutation(() => toggleHoldFullscreen(event)); });
+  refs.simulateFullscreenSwitch?.addEventListener('click', () => runMutation(toggleSimulateFullscreen));
   refs.clipboardSwitch?.addEventListener('click', (event) => { if (event.type === 'submit') event.preventDefault(); runMutation(() => toggleClipboard(event)); });
   document.getElementById('allowlistForm').addEventListener('submit', (event) => { if (event.type === 'submit') event.preventDefault(); runMutation(() => submitAllowlist(event)); });
   document.getElementById('allowlistTable').addEventListener('click', (event) => {

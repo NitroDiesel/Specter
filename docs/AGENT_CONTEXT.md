@@ -1,6 +1,6 @@
 # Specter agent handoff
 
-Last verified: October 24, 2026 (Asia/Manila). Treat Git state, browser versions, releases, and public assets as snapshots; refresh them before making current claims.
+Last updated December 30, 2026 (Asia/Taipei). Treat Git state, browser versions, releases, and public assets as snapshots. Refresh them before making current claims.
 
 ## Resume here
 
@@ -15,12 +15,10 @@ Completion means the requested change is implemented, relevant tests and browser
 
 - Repository: `NitroDiesel/Specter`.
 - Product: Manifest V3 desktop browser extension for Chromium and Firefox-family browsers.
-- This handoff describes the `1.4.0` release source in `manifest.json` and `package.json`.
-- Development branch: `codex/chromatic-registration-redesign`, based on `ebcf993`, the merge of PR #5.
-- The user authorized finalization, merge, and GitHub publication on September 6.
-- Publication status is not cached here. Check `main`, the `v1.4.0` tag, the release workflow, and [the release page](https://github.com/NitroDiesel/Specter/releases/tag/v1.4.0) before claiming publication.
+- This handoff describes the `1.5.0` release source in `manifest.json` and `package.json`.
+- Check `main`, the `v1.5.0` tag, the release workflow, and [the release page](https://github.com/NitroDiesel/Specter/releases/tag/v1.5.0) before claiming publication.
 
-The redesign changes the popup, settings UI, overlay, logo, background default accent, shared tokens/type/base styles, docs, validation, package tests, and third-party notices. It adds local Barlow Condensed fonts, their OFL license, and `assets/proof-stock.png`. Generated `specter-chrome.zip` and `specter-firefox.zip` files are ignored release artifacts, not evidence of publication.
+Generated `specter-chrome.zip` and `specter-firefox.zip` files are ignored release artifacts. Verify the downloaded public assets independently.
 
 For subsequent releases, synchronize `manifest.json`, `package.json`, and `CHANGELOG.md`, rerun every release gate, then commit/PR/merge/tag only with user authorization.
 
@@ -37,6 +35,10 @@ The local revision keeps the existing visual direction and plain JavaScript arch
 These changes form the v1.1.0 release revision. No universal detection bypass or new fullscreen-exit spoofing was implemented in this revision.
 
 ## Product and policy model
+
+Local schema 4 adds `simulateFullscreen`, enabled by default for new and migrated profiles. Preserve explicit false values. It follows effective tab protection and handles page requests in the main world without entering native fullscreen. Esc, page exit, element removal and live disable clear the report. The isolated bridge continues to track only native fullscreen. The hold rules below apply to real fullscreen, including when simulation is off. Replay delayed exits at the original connected target so container listeners receive them.
+
+The main-world guard also pairs control focus events during tab switches, adopts inline lifecycle handlers, and filters visibility-state timeline entries and observer batches during protection.
 
 Specter keeps supported pages observing an active, visible browser state while giving the user explicit Global, Site, and Tab controls. Data stays in extension storage; the product has no accounts, analytics, advertising, or remote runtime service.
 

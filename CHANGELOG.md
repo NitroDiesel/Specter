@@ -2,6 +2,20 @@
 
 ## Unreleased
 
+## [1.5.0] - 2026-12-30
+
+### Windowed fullscreen
+
+- Protected pages now get a successful fullscreen response while your browser stays windowed. This is on by default for new and existing users. Turn off **Dashboard → Protection → Simulate fullscreen** to use real fullscreen.
+- Press Esc or use the player's exit control to end simulation. Switching tabs keeps the report active. Removing the player or disabling protection clears it.
+- Players listening on their own container now receive delayed native exit notifications. Fixed duplicate exits, conflicting Escape handlers, and stale fullscreen pauses after navigation.
+
+### Tab protection
+
+- Protected tabs hide focus transitions on the selected input and inline page handlers. Ordinary moves between form fields still work.
+- On browsers with visibility timeline entries, protection filters tab changes from performance queries and observers while retaining unrelated entries.
+- Existing site exceptions and tab controls still apply. No new extension permissions are required.
+
 ## [1.4.1] - 2026-10-23
 
 ### Fixes
