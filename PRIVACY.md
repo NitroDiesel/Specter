@@ -1,8 +1,8 @@
 # Privacy Policy
 
-Effective date: July 16, 2026
+Effective date: December 30, 2026
 
-Specter does not collect, transmit, sell, or share personal data.
+Specter has no service that receives your personal data. If you enable the virtual camera, sites you approve can receive video from your selected recording.
 
 ## Data stored on the device
 
@@ -15,6 +15,14 @@ Specter uses browser extension storage for:
 - the most recent diagnostic error.
 
 Activity logging is disabled by default. When enabled, logs can contain the page origin (for example, `https://example.com`), event category, timestamp, and event-specific counters. Specter does not retain URL paths, query parameters, fragments, form values, or page content in its logs. Logs are capped and remain in local extension storage unless the user explicitly exports them.
+
+## Virtual camera
+
+When you import a video, Specter stores one copy with its filename in the extension's local IndexedDB. It saves the loop preference and exact approved site origins in local extension storage. The recording and approvals are excluded from settings backups.
+
+An approved site can request silent frames marked **Prerecorded** on any page of that origin while protection is on. Specter does not send the original file, filename, or audio track to the site. The site can save or transmit the frames it receives. Revoking access stops sharing but cannot erase copies a site has made.
+
+Use **Dashboard → Camera** to revoke a site or remove the stored video. Replacing or removing the video clears all approvals. The original file on your computer stays unchanged.
 
 ## Network activity
 

@@ -15,8 +15,8 @@ Completion means the requested change is implemented, relevant tests and browser
 
 - Repository: `NitroDiesel/Specter`.
 - Product: Manifest V3 desktop browser extension for Chromium and Firefox-family browsers.
-- This handoff describes the `1.5.0` release source in `manifest.json` and `package.json`.
-- Check `main`, the `v1.5.0` tag, the release workflow, and [the release page](https://github.com/NitroDiesel/Specter/releases/tag/v1.5.0) before claiming publication.
+- This handoff describes the `1.6.0` release source in `manifest.json` and `package.json`.
+- Check `main`, the `v1.6.0` tag, the release workflow, and [the release page](https://github.com/NitroDiesel/Specter/releases/tag/v1.6.0) before claiming publication.
 
 Generated `specter-chrome.zip` and `specter-firefox.zip` files are ignored release artifacts. Verify the downloaded public assets independently.
 
@@ -90,6 +90,12 @@ Embedded Gecko documents may wait for `DOMContentLoaded` before requesting backg
 ### `background.js`
 
 This is the source of truth for defaults, migrations, policy resolution, tab overrides, site exceptions/pauses, local logs and heatmap, diagnostics, commands, and popup/options messaging. Tab overrides live in `storage.session` (falling back to `storage.local`) and are restored at every worker start before the first policy push, so they survive worker suspension but not an extension reload or browser restart. Live configuration is broadcast to all frames with one `tabs.sendMessage` call without `frameId`; there is no frame registry. Page telemetry is untrusted: the isolated bridge drops payloads over 8 KB and the worker ignores metrics while activity logging is off. Benign closed-frame messaging failures are ignored; actionable errors are recorded for Diagnostics.
+
+### Virtual camera
+
+`options/camera.js` manages one local IndexedDB clip. Its ID, loop preference, and approved origins live under `specterCamera`, separate from settings import and export. Replacing or deleting the clip resets all grants. The web-accessible source frame checks the parent origin and asks the worker to verify the actual top tab and protection state before decoding. Only labeled, silent frames reach the page. Keep camera requests blocked in the current document after revocation until reload or fresh approval.
+
+Run `node tests/browser-camera.cjs` with Playwright for synthetic video, preview, responsive layouts, looping, repeated protection toggles, and revocation. Set `SPECTER_CAMERA_ROOT` to test an unpacked Chromium archive. Also verify playback and repeated toggles in a Firefox-family browser with camera and microphone permissions denied.
 
 ### User interfaces
 

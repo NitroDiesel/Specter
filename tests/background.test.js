@@ -44,6 +44,7 @@ function createHarness(storage = {}, options = {}) {
     runtime: {
       lastError: null,
       getManifest: () => ({ version: '1.0.0' }),
+      getURL: (path) => 'chrome-extension://test/' + path,
       onInstalled: event(),
       onStartup: event(),
       onSuspend: event(),
@@ -385,6 +386,37 @@ test('navigation clears a stale native fullscreen pause only for a windowed top 
   assert.equal((await ready(0, false)).simulateFullscreen, true);
   assert.equal(harness.api.tabState.get(3).override, 'force-on');
   assert.equal(harness.sentTabMessages.at(-1).message.config.pausedReason, null);
+});
+
+test('camera grants match an exact top origin and never travel in settings backups', async () => {
+  const origin = 'https://call.example.org';
+  const url = origin + '/room';
+  const harness = createHarness({ specterCamera: { id: 'private-clip', sites: [origin], loop: true } });
+  const { api } = harness;
+  const camera = async (site) => (await api.tabConfigForContent(3, site)).config.camera;
+  assert.equal(await camera(url), 'chrome-extension://test/options/camera-source.html');
+  for (const site of ['https://other.example.org', origin + '.example.net', origin + ':8080', 'http://call.example.org']) {
+    assert.equal(await camera(site), null);
+  }
+  const exported = await api.handleExport('json');
+  assert.doesNotMatch(exported, /specterCamera|private-clip|call\.example/);
+  await api.handleImport(JSON.stringify({ globalEnabled: true, specterCamera: { sites: ['https://other.example.org'] } }));
+  assert.equal(await camera('https://other.example.org'), null);
+  const sender = { tab: { id: 3, url }, url: await camera(url) };
+  const check = async (from, site = origin) => (await sendRuntimeMessage(harness,
+    { type: 'specter:camera-access', origin: site }, from)).result;
+  assert.equal(await check(sender), true);
+  assert.equal(await check({ ...sender, url }), false);
+  assert.equal(await check(sender, 'https://other.example.org'), false);
+  await api.toggleGlobal(false);
+  assert.equal(await camera(url), 'blocked');
+  assert.equal(await check(sender), false);
+  await api.toggleGlobal(true);
+  await api.toggleTabOverride(3, 'explicit', false);
+  assert.equal(await check(sender), false);
+  await api.toggleTabOverride(3, 'clear');
+  await api.addAllowlistEntry(origin, 'origin');
+  assert.equal(await check(sender), false);
 });
 
 test('page-forged metrics are ignored while activity logging is off', async () => {

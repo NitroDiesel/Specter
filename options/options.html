@@ -31,6 +31,7 @@
       <nav class="dash-tabs" id="sectionNav" aria-label="Dashboard sections">
         <button class="dash-tab dash-tab--active" type="button" data-section-target="overview" aria-current="page"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 11 12 4l8 7" /><path d="M6 10v9h12v-9" /></svg><span>Overview</span></button>
         <button class="dash-tab" type="button" data-section-target="protection"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3 5 6v5c0 4.4 3 8.2 7 9.5 4-1.3 7-5.1 7-9.5V6l-7-3Z" /></svg><span>Protection</span></button>
+        <button class="dash-tab" type="button" data-section-target="camera"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="6" width="12" height="12" rx="2"/><path d="m15 10 6-3v10l-6-3z"/></svg><span>Camera</span></button>
         <button class="dash-tab" type="button" data-section-target="allowlist"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="8.5" /><path d="M3.5 12h17M12 3.5c2.4 2.6 3.5 5.4 3.5 8.5s-1.1 5.9-3.5 8.5c-2.4-2.6-3.5-5.4-3.5-8.5S9.6 6.1 12 3.5Z" /></svg><span>Exceptions</span></button>
         <button class="dash-tab advanced-only" type="button" data-section-target="logs"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M9 6h11M9 12h11M9 18h11M4.5 6h.01M4.5 12h.01M4.5 18h.01" /></svg><span>Event log</span></button>
         <button class="dash-tab" type="button" data-section-target="heatmap"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 12h4l3-7 4 14 3-7h4" /></svg><span>Site activity</span></button>
@@ -74,10 +75,47 @@
 
         <div class="settings-group link-list">
           <button type="button" data-section-target="protection"><span><strong>Protection channels</strong><small>Visibility, focus, fullscreen, and activity behavior</small></span><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="m9 6 6 6-6 6" /></svg></button>
+          <button type="button" data-section-target="camera"><span><strong>Virtual camera</strong><small>Preview a local video and choose which sites can receive it</small></span><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="m9 6 6 6-6 6" /></svg></button>
           <button type="button" data-section-target="allowlist"><span><strong>Site exceptions</strong><small>Pause protection for trusted origins</small></span><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="m9 6 6 6-6 6" /></svg></button>
           <button type="button" data-section-target="heatmap"><span><strong>Local activity</strong><small>See where Specter has been active</small></span><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="m9 6 6 6-6 6" /></svg></button>
           <button type="button" data-section-target="appearance"><span><strong>Appearance</strong><small>Theme, accent, and typeface</small></span><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="m9 6 6 6-6 6" /></svg></button>
         </div>
+      </section>
+
+      <section class="options-section" data-section-panel="camera">
+        <header class="section-heading">
+          <h1>Virtual camera</h1>
+          <p>Share a local recording when an approved site asks for video. The stream is silent and marked “Prerecorded”.</p>
+        </header>
+        <div class="config-card camera-card">
+          <div class="camera-preview">
+            <canvas id="cameraPreview" hidden aria-label="Preview of the prerecorded video"></canvas>
+            <div id="cameraEmpty"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="6" width="12" height="12" rx="2"/><path d="m15 10 6-3v10l-6-3z"/></svg><strong>No video selected</strong><span>Choose a file your browser can play.</span></div>
+          </div>
+          <div class="camera-controls">
+            <strong id="cameraName">Local video</strong>
+            <div class="button-row">
+              <input type="file" accept="video/*" id="cameraFile" hidden />
+              <button class="button button--primary" id="cameraChoose" type="button">Import video</button>
+              <button class="button" id="cameraPlay" type="button" hidden>Play preview</button>
+              <button class="button" id="cameraDelete" type="button" hidden>Remove video</button>
+            </div>
+            <label><input id="cameraLoop" type="checkbox" checked /> Loop playback</label>
+            <p class="camera-note">Replacing or removing a video stops sharing and clears all site approvals.</p>
+          </div>
+        </div>
+        <p class="camera-note" id="cameraStatus" role="status"></p>
+        <div class="settings-group">
+          <form class="config-card" id="cameraGrant">
+            <div class="config-head"><div><h2>Approved sites</h2><p>Only the exact address you add can request the recording. Sites can save or forward the video. Approval lasts until you remove it.</p></div></div>
+            <div class="button-row">
+              <input class="field" type="url" id="cameraSite" aria-label="Website address" placeholder="https://example.com" required />
+              <button type="submit" class="button" id="cameraAllow" disabled>Allow site</button>
+            </div>
+          </form>
+          <div id="cameraSites"></div>
+        </div>
+        <p class="camera-note">Keep protection on for approved sites. Reload after revoking access to restore normal camera requests. To prevent physical camera access, block it in your browser or operating system.</p>
       </section>
 
       <section class="options-section" data-section-panel="protection">
@@ -195,5 +233,7 @@
   <script src="../styles/theme.js"></script>
   <script src="fonts.js"></script>
   <script src="options.js"></script>
+  <script src="camera-store.js"></script>
+  <script src="camera.js"></script>
 </body>
 </html>

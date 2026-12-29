@@ -29,6 +29,7 @@ The interface pairs a uBlock Origin-style layout (a popup with one power button 
 - Global and per-tab protection controls
 - Time-limited or permanent site exceptions
 - Windowed fullscreen simulation for protected pages, including video players
+- A prerecorded virtual camera with local preview and per-site approval
 - Optional local event log and site activity view
 - Configurable focus-event handling, reload behavior, synthetic activity, and decoy timing
 - JSON settings backup and restore, plus JSON/CSV event export
@@ -40,6 +41,18 @@ The interface pairs a uBlock Origin-style layout (a popup with one power button 
 **Dashboard → Protection → Simulate fullscreen** is on by default. When a protected page requests fullscreen, Specter reports success and the requested element while your browser stays windowed. The report survives tab switches. Use the player's exit button or press Esc to clear it. Turning off simulation or protection also clears it.
 
 For real fullscreen, turn off **Simulate fullscreen**. **Keep fullscreen state** can then delay a real fullscreen exit while you're away and deliver it to the player when you return. **Pause in fullscreen** applies only to real browser fullscreen.
+
+## Virtual camera
+
+1. Open **Dashboard → Camera** and choose **Import video**. Pick a file your browser can play, such as WebM or MP4.
+2. Preview the video and choose whether it should loop. Specter stores a copy locally.
+3. Add the exact site origin, such as `https://meet.example.org`, and choose **Allow site**. Keep protection enabled and start a new video request on that page.
+
+Only approve sites you trust. Any page on that origin can request, record, or forward the silent video marked **Prerecorded**. The file and approvals stay out of settings backups. Use **Revoke** to stop sharing. Replacing or removing the file clears all approvals.
+
+Specter supplies a video track for supported top-level requests, including combined video and audio requests. Separate microphone requests and sites without approval use normal browser permissions. Disabling protection on an approved site stops the stream. After revoking access, reload the site to restore normal camera requests.
+
+Embedded callers, restrictive site policies, and sites requiring live hardware or audio may be incompatible. Existing camera sessions are unaffected by a new approval. To keep your physical camera off, block camera access in your browser or operating system.
 
 ## Privacy
 

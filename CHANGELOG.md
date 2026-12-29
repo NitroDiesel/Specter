@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+## [1.6.0] - 2026-12-30
+
+- Import a local video in **Dashboard → Camera**, preview it, and approve individual sites for silent prerecorded video. Loop playback is optional.
+- Only approved top-level sites receive virtual camera frames. Changing or removing the file clears approvals. The recording and its approvals stay out of settings exports.
+
 ## [1.5.0] - 2026-12-30
 
 ### Windowed fullscreen

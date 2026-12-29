@@ -607,6 +607,30 @@ async function buildTabContext(tabId, url) {
   return context;
 }
 
+// File grants are separate from settings so importing a backup cannot
+// authorize a website. Never send the grant list or local filename to a page.
+const CAMERA_KEY = 'specterCamera';
+const CAMERA_SOURCE = 'options/camera-source.html';
+
+async function cameraMode(context) {
+  const origin = getOrigin(context.url);
+  const camera = (await api.storage.local.get(CAMERA_KEY))[CAMERA_KEY];
+  if (!origin || origin === 'null' || !Array.isArray(camera?.sites) || !camera.sites.includes(origin)) return null;
+  if (!context.spoofingEnabled || !camera.id) return 'blocked';
+  return api.runtime.getURL(CAMERA_SOURCE);
+}
+
+async function authorizeCamera(sender, origin) {
+  if (sender.url !== api.runtime.getURL(CAMERA_SOURCE) || !sender.tab?.id
+    || !origin || origin !== getOrigin(sender.tab.url)) return false;
+  const context = await buildTabContext(sender.tab.id, sender.tab.url);
+  return (await cameraMode(context)) === sender.url;
+}
+
+api.storage.onChanged?.addListener((changes, area) => {
+  if (area === 'local' && changes[CAMERA_KEY]) refreshAllTabs();
+});
+
 async function tabConfigForContent(tabId, url) {
   const context = await buildTabContext(tabId, url);
   const settings = await ensureSettings();
@@ -621,6 +645,7 @@ async function tabConfigForContent(tabId, url) {
     autoReloadOnActivation: settings.autoReloadOnActivation,
     holdFullscreen: context.holdFullscreen,
     simulateFullscreen: context.simulateFullscreen,
+    camera: await cameraMode(context),
     allowClipboard: context.allowClipboard,
     tabId,
     pausedReason: context.pausedReason,
@@ -1249,6 +1274,9 @@ api.runtime.onMessage.addListener((message, sender, sendResponse) => {
   };
 
   switch (message?.type) {
+    case 'specter:camera-access':
+      respond(authorizeCamera(sender, message.origin));
+      return true;
     case 'specter:get-dashboard':
       respond(getDashboardState());
       return true;

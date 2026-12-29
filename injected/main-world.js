@@ -1266,12 +1266,120 @@
     });
   }
 
+  const cameraSessions = new Set();
+  let cameraMode;
+  let cameraReady;
+  const firstPolicy = new Promise((resolve) => { cameraReady = resolve; });
+
+  function updateCameraPolicy(mode) {
+    // After revocation a retry in this document must never silently switch
+    // from the recording to the physical device. Reload to restore native use.
+    if (!mode && cameraMode) mode = 'blocked';
+    if (mode !== cameraMode) cameraSessions.forEach((stop) => stop());
+    cameraMode = mode;
+    cameraReady();
+  }
+
+  function prerecordedStream(source) {
+    return new Promise((resolve, reject) => {
+      const frame = document.createElement('iframe');
+      frame.title = 'Specter prerecorded video';
+      frame.tabIndex = -1;
+      frame.setAttribute('aria-hidden', 'true');
+      frame.style.cssText = 'position:fixed;width:1px;height:1px;top:0;left:0;opacity:0;border:0;pointer-events:none';
+      const channel = new MessageChannel();
+      const canvas = document.createElement('canvas');
+      const ctx = canvas.getContext('2d', { alpha: false });
+      let stream, track, timer;
+      function stop() {
+        if (!cameraSessions.delete(stop)) return;
+        clearTimeout(timer);
+        channel.port1.close();
+        frame.remove();
+        if (track) {
+          ctx.clearRect(0, 0, canvas.width, canvas.height);
+          track.stop();
+        } else {
+          reject(new DOMException('The prerecorded video is unavailable.', 'NotReadableError'));
+        }
+      }
+      function watch() {
+        clearTimeout(timer);
+        timer = setTimeout(stop, 12000);
+      }
+      cameraSessions.add(stop);
+      channel.port1.onmessage = ({ data }) => {
+        if (!data || !frame.isConnected || track?.readyState === 'ended') {
+          data?.close();
+          return stop();
+        }
+        try {
+          if (!stream) {
+            canvas.width = data.width;
+            canvas.height = data.height;
+            stream = canvas.captureStream(24);
+            [track] = stream.getVideoTracks();
+          }
+          ctx.drawImage(data, 0, 0);
+          channel.port1.postMessage('next');
+          watch();
+          resolve(stream);
+        } catch { stop(); }
+        finally { data.close(); }
+      };
+      frame.onerror = stop;
+      frame.onload = () => {
+        try {
+          frame.contentWindow.postMessage('start', new URL(source).origin, [channel.port2]);
+        } catch { stop(); }
+      };
+      watch();
+      frame.src = source;
+      document.documentElement.appendChild(frame);
+    });
+  }
+
+  function installCamera() {
+    const devices = window.MediaDevices?.prototype;
+    const original = devices?.getUserMedia;
+    if (!original) return;
+    devices.getUserMedia = async function getUserMedia(constraints) {
+      if (!constraints?.video) return original.call(this, constraints);
+      if (state.awaitingConfig) {
+        let timer;
+        try {
+          await Promise.race([firstPolicy, new Promise((_, reject) => {
+            timer = setTimeout(() => reject(new DOMException('Camera policy unavailable.', 'NotAllowedError')), 8000);
+          })]);
+        } finally { clearTimeout(timer); }
+      }
+      if (!cameraMode) return original.call(this, constraints);
+      if (window !== window.top || !/^(chrome|moz)-extension:\/\/[^/]+\/options\/camera-source\.html$/.test(cameraMode)) {
+        throw new DOMException('Prerecorded video is disabled for this document.', 'NotAllowedError');
+      }
+      // A combined audio/video request receives just the silent video track.
+      return prerecordedStream(cameraMode);
+    };
+    for (const name of ['getUserMedia', 'webkitGetUserMedia', 'mozGetUserMedia']) {
+      if (typeof navigator[name] !== 'function') continue;
+      const native = navigator[name];
+      navigator[name] = function (constraints, success, failure) {
+        if (!constraints?.video || (!state.awaitingConfig && !cameraMode)) {
+          return native.call(this, constraints, success, failure);
+        }
+        devices.getUserMedia.call(navigator.mediaDevices, constraints).then(success, failure);
+      };
+    }
+    originalAddEvent.call(window, 'pagehide', () => cameraSessions.forEach((stop) => stop()));
+  }
+
   function applyConfig(payload) {
     state.config = {
       ...defaults,
       ...(payload || {})
     };
     state.awaitingConfig = false;
+    updateCameraPolicy(state.config.camera);
     state.config.simulateFullscreen = Boolean(state.config.spoofingEnabled && state.config.simulateFullscreen);
     state.blockEvents = Boolean(state.config.blockEvents && state.config.spoofingEnabled);
     state.elementBlocking = Boolean(state.config.spoofingEnabled && state.config.elementFocusBlocking);
@@ -1329,6 +1437,7 @@
     installFullscreenHold();
     watchPagePresence();
     installClipboardGuard();
+    installCamera();
     spoofHasFocus();
     guardVisibilityTimeline();
     setupLifecycle();

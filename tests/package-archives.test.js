@@ -74,11 +74,16 @@ test('build produces target-specific, runtime-only archives without changing sou
     ['none']
   );
   for (const archive of [chrome, firefox]) {
+    assert.deepEqual(archive.manifest.web_accessible_resources.flatMap((entry) => entry.resources), ['options/camera-source.html']);
     assert.deepEqual([...archive.names].sort(), [...new Set(archive.names)].sort());
     for (const required of [
       'LICENSE',
       'THIRD_PARTY_NOTICES.md',
       'styles/theme.js',
+      'options/camera-source.html',
+      'options/camera-source.js',
+      'options/camera-store.js',
+      'options/camera.js',
       'assets/svg/specter-logo.svg',
       'fonts/ubuntu-regular.woff2',
       'licenses/Ubuntu-Font-License-1.0.txt'
