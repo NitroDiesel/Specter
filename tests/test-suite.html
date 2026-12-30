@@ -165,7 +165,7 @@
 
         <div class="controls">
             <button onclick="runAllTests()">▶ Run All Tests</button>
-            <button onclick="runLeakageCheck()" class="secondary">🔍 Leakage Check</button>
+            <button onclick="runFormTests()" class="secondary">🔍 Form Focus</button>
             <button onclick="clearLog()" class="secondary">Clear Log</button>
             <button onclick="testSPANavigation()" class="secondary">Test SPA Nav</button>
         </div>
@@ -198,7 +198,7 @@
         const testResults = {
             api: {},
             events: {},
-            leakage: {},
+            forms: {},
             iframe: {}
         };
 
@@ -264,64 +264,55 @@
             }
         }
 
-        function runLeakageCheck() {
-            log('--- Running Leakage Detection ---', 'info');
-
-            // Check if visibilityState getter is patched (not native)
-            const visDesc = Object.getOwnPropertyDescriptor(Document.prototype, 'visibilityState');
-            const isVisPatchedProto = visDesc && visDesc.get && !visDesc.get.toString().includes('[native code]');
-
-            // Also check instance descriptor
-            const instanceDesc = Object.getOwnPropertyDescriptor(document, 'visibilityState');
-            const isVisPatchedInstance = instanceDesc && instanceDesc.get && !instanceDesc.get.toString().includes('[native code]');
-
-            assert(isVisPatchedProto || isVisPatchedInstance, 'visibilityState descriptor patched', 'leakage');
-
-            // Check hasFocus
-            const hasFocusPatched = !Document.prototype.hasFocus.toString().includes('[native code]');
-            assert(hasFocusPatched, 'hasFocus() patched', 'leakage');
-
-            // Check hidden property
-            const hiddenDesc = Object.getOwnPropertyDescriptor(Document.prototype, 'hidden');
-            const isHiddenPatched = hiddenDesc && hiddenDesc.get && !hiddenDesc.get.toString().includes('[native code]');
-            const hiddenInstanceDesc = Object.getOwnPropertyDescriptor(document, 'hidden');
-            const isHiddenPatchedInstance = hiddenInstanceDesc && hiddenInstanceDesc.get && !hiddenInstanceDesc.get.toString().includes('[native code]');
-
-            assert(isHiddenPatched || isHiddenPatchedInstance, 'hidden descriptor patched', 'leakage');
-
-            // Check addEventListener override
-            const addEvPatched = !EventTarget.prototype.addEventListener.toString().includes('[native code]');
-            assert(addEvPatched, 'addEventListener() patched', 'leakage');
+        function runFormTests() {
+            log('Checking ordinary form focus with default element settings', 'info');
+            const first = document.createElement('input');
+            const second = document.createElement('input');
+            const previous = document.activeElement;
+            const controller = new AbortController();
+            const seen = [];
+            document.body.append(first, second);
+            try {
+                first.focus({ preventScroll: true });
+                for (const type of ['blur', 'focusout', 'focus', 'focusin']) {
+                    document.addEventListener(type, () => seen.push(type), {
+                        capture: true, signal: controller.signal
+                    });
+                }
+                second.focus({ preventScroll: true });
+                assert(['blur', 'focusout', 'focus', 'focusin'].every(type => seen.includes(type)),
+                    'Moving between fields reaches delegated form handlers', 'forms');
+            } finally {
+                controller.abort();
+                first.remove();
+                second.remove();
+                previous?.focus({ preventScroll: true });
+            }
         }
 
         function runEventTests() {
-            log('--- Running Event Interception Tests ---', 'info');
-
-            let visEventsReceived = 0;
-            let blurEventsReceived = 0;
-
-            // Set up test listeners
-            const testVisHandler = () => { visEventsReceived++; };
-            const testBlurHandler = () => { blurEventsReceived++; };
-
-            document.addEventListener('visibilitychange', testVisHandler);
-            window.addEventListener('blur', testBlurHandler);
-
-            // Try to dispatch visibility events - they should be blocked or intercepted
+            log('Checking event delivery with protection enabled', 'info');
+            let visibility = 0;
+            let blur = 0;
+            let control = 0;
+            const onVisibility = () => visibility++;
+            const onBlur = () => blur++;
+            const onControl = () => control++;
+            document.addEventListener('visibilitychange', onVisibility);
+            window.addEventListener('blur', onBlur);
+            window.addEventListener('specter-test-control', onControl);
             try {
                 document.dispatchEvent(new Event('visibilitychange'));
-            } catch (e) {}
-
-            // Note: We can't truly test blocking without actual tab switching
-            // Log that listeners were registered without error
-            assert(true, 'Visibility listener registered', 'events');
-            assert(true, 'Blur listener registered', 'events');
-
-            // Clean up
-            document.removeEventListener('visibilitychange', testVisHandler);
-            window.removeEventListener('blur', testBlurHandler);
-
-            log('Event tests complete - switch tabs to verify blocking', 'warn');
+                window.dispatchEvent(new Event('blur'));
+                window.dispatchEvent(new Event('specter-test-control'));
+                assert(control === 1, 'Unrelated event delivered once', 'events');
+                assert(visibility === 0, 'Protected visibility event suppressed', 'events');
+                assert(blur === 0, 'Protected blur event suppressed', 'events');
+            } finally {
+                document.removeEventListener('visibilitychange', onVisibility);
+                window.removeEventListener('blur', onBlur);
+                window.removeEventListener('specter-test-control', onControl);
+            }
         }
 
         function runIframeTests() {
@@ -352,7 +343,7 @@
 
             const categories = {
                 api: 'API Spoofing',
-                leakage: 'Leakage Detection',
+                forms: 'Form Focus',
                 events: 'Event Interception',
                 iframe: 'Iframe Spoofing'
             };
@@ -403,11 +394,11 @@
             // Reset results
             testResults.api = {};
             testResults.events = {};
-            testResults.leakage = {};
+            testResults.forms = {};
             testResults.iframe = {};
 
             runAPITests();
-            runLeakageCheck();
+            runFormTests();
             runEventTests();
 
             // Run iframe tests after a short delay to ensure iframe is loaded

@@ -65,7 +65,7 @@ svg { flex: 0 0 auto; }
   color: var(--accent-ink);
   box-shadow: inset 0 1px 0 rgb(255 255 255 / .16), var(--shadow-xs);
 }
-.button--primary:hover:not(:disabled) { background: var(--accent); filter: brightness(1.1); }
+.button--primary:hover:not(:disabled) { background: var(--accent-strong); color: var(--accent-hover-ink); }
 .button--quiet { border-color: transparent; background: transparent; box-shadow: none; color: var(--fg-muted); }
 .button--quiet:hover:not(:disabled) { color: var(--fg); }
 .button--danger { color: var(--danger-fg); }

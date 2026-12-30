@@ -14,7 +14,9 @@ Specter uses browser extension storage for:
 - optional activity logs and aggregated site activity;
 - the most recent diagnostic error.
 
-Activity logging is disabled by default. When enabled, logs can contain the page origin (for example, `https://example.com`), event category, timestamp, and event-specific counters. Specter does not retain URL paths, query parameters, fragments, form values, or page content in its logs. Logs are capped and remain in local extension storage unless the user explicitly exports them.
+Activity logging is disabled by default. When enabled, logs can contain the page origin (for example, `https://example.com`), event category, timestamp, and event-specific counters. Site activity summarizes counts and the latest event time by domain. Specter does not retain URL paths, query parameters, fragments, form values, or page content in its logs. Logs are capped and remain in local extension storage unless the user explicitly exports them.
+
+Turning logging off stops new event records and site summaries. It preserves existing entries, including site activity that earlier builds could collect while logging was off. Use the dashboard to clear both the event log and site activity.
 
 ## Virtual camera
 
@@ -23,6 +25,8 @@ When you import a video, Specter stores one copy with its filename in the extens
 An approved site can request silent frames marked **Prerecorded** on any page of that origin while protection is on. Specter does not send the original file, filename, or audio track to the site. The site can save or transmit the frames it receives. Revoking access stops sharing but cannot erase copies a site has made.
 
 Use **Dashboard → Camera** to revoke a site or remove the stored video. Replacing or removing the video clears all approvals. The original file on your computer stays unchanged.
+
+Changing approval does not stop a physical camera session that started earlier. Close any such session separately. To keep the device off, block it in the browser or operating system.
 
 ## Network activity
 

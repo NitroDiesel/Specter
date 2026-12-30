@@ -57,6 +57,7 @@ function createContentHarness(options = {}) {
   let callbackPromiseCatchCalls = 0;
   let callbackSendCalls = 0;
   let sessionStorageGetCalls = 0;
+  const session = new Map();
   const sentMessages = [];
 
   window.location = { href: 'https://example.com/test', reload() {} };
@@ -125,9 +126,12 @@ function createContentHarness(options = {}) {
       replaceState() {}
     },
     sessionStorage: {
-      getItem() { sessionStorageGetCalls += 1; return null; },
-      setItem() {},
-      removeItem() {}
+      getItem(key) { sessionStorageGetCalls += 1; return session.get(key) ?? null; },
+      setItem(key, value) {
+        if (options.storageDenied) throw new Error('Storage denied');
+        session.set(key, value);
+      },
+      removeItem(key) { session.delete(key); }
     },
     setTimeout(callback) {
       const id = nextTimer++;
@@ -278,4 +282,47 @@ test('isolated bridge drops oversized page telemetry', () => {
   const relayed = harness.sentMessages.filter((message) => message.type === 'specter:page-event');
   assert.equal(relayed.length, 1);
   assert.equal(relayed[0].detail.data.value, 'visible');
+});
+
+function connectedHarness(options) {
+  const harness = createContentHarness(options);
+  const channels = { config: 'specter:config:qa', telemetry: 'specter:telemetry:qa' };
+  harness.document.dispatchEvent(new FakeEvent('specter:bridge-ready', { detail: JSON.stringify(channels) }));
+  harness.apply = (enabled, context = {}) => harness.getBackgroundMessageListener()({
+    type: 'specter:apply-config',
+    config: { spoofingEnabled: enabled, simulateFullscreen: enabled },
+    context: { tabId: 4, ...context }
+  });
+  return harness;
+}
+
+test('only a top document with writable storage can arm a reload, and disabling cancels it', () => {
+  for (const options of [{ embedded: true }, { storageDenied: true }, {}]) {
+    const harness = connectedHarness(options);
+    harness.apply(true, { autoReloadOnActivation: true });
+    harness.apply(true, { autoReloadOnActivation: true });
+    assert.equal(harness.timers.size, options.embedded || options.storageDenied ? 0 : 1);
+    harness.apply(false, { autoReloadOnActivation: true });
+    assert.equal(harness.timers.size, 0);
+  }
+});
+
+test('expiry requests a fresh policy without navigation and is cancelled on resume', () => {
+  const harness = connectedHarness();
+  harness.apply(false, { allowEntry: { expiresAt: Date.now() + 1800000 } });
+  assert.equal(harness.timers.size, 1);
+  harness.timers.values().next().value();
+  assert.equal(harness.sentMessages.filter((message) => message.type === 'specter:content-ready').length, 2);
+  assert.equal(harness.sentMessages.at(-1).expiry, true);
+  harness.apply(true);
+  assert.equal(harness.timers.size, 0);
+});
+
+test('frame Escape relay accepts only trusted, non-repeating Escape presses', () => {
+  const harness = connectedHarness({ embedded: true });
+  harness.apply(true);
+  for (const [key, isTrusted, repeat] of [['Escape', false, false], ['Escape', true, true], ['Enter', true, false], ['Escape', true, false]]) {
+    harness.window.dispatchEvent(Object.assign(new FakeEvent('keydown'), { key, isTrusted, repeat }));
+  }
+  assert.equal(harness.sentMessages.filter((message) => message.type === 'specter:escape').length, 1);
 });

@@ -92,7 +92,7 @@ class FakeAbortController {
     this.signal.dispatchEvent(new FakeEvent('abort'));
   }
 }
-function createMainWorld() {
+function createMainWorld({ random = Math.random } = {}) {
   class LocalEventTarget extends FakeEventTarget {}
   class LocalElement extends LocalEventTarget {
     constructor() {
@@ -164,6 +164,7 @@ function createMainWorld() {
   const nativeAddEventListener = LocalEventTarget.prototype.addEventListener;
   const clearedTimeouts = [];
   const timers = [];
+  const delays = [];
   const fullscreen = {
     element: null,
     active: false,
@@ -345,13 +346,14 @@ function createMainWorld() {
     AbortSignal: FakeAbortSignal,
     AbortController: FakeAbortController,
     crypto: { randomUUID: () => 'test-channel' },
-    setTimeout: (callback) => {
+    setTimeout: (callback, delay) => {
+      delays.push(delay);
       timers.push(callback);
       return 1;
     },
     clearTimeout: (id) => { clearedTimeouts.push(id); },
     setInterval: () => 1,
-    Math,
+    Math: Object.assign(Object.create(Math), { random }),
     JSON,
     console
   });
@@ -368,6 +370,7 @@ function createMainWorld() {
     nativeAddEventListener,
     clearedTimeouts,
     timers,
+    delays,
     fullscreen,
     page
   };
@@ -663,6 +666,40 @@ test('tab focus pairs and replaced inline handlers are protected without losing 
   page.focused = false;
   fire('blur');
   assert.equal(calls, 22);
+});
+
+test('delegated control listeners receive form moves but not tab-switch events', () => {
+  const { window, document, Element, Event, page } = createMainWorld();
+  const input = new Element();
+  applyMainWorldConfig(window, document, { spoofingEnabled: true, blockEvents: true });
+  const heard = [];
+  for (const target of [window, document]) {
+    target.addEventListener('blur', () => heard.push(target), Object.create({ capture: true }));
+    assert.equal(target.listeners.get('blur').at(-1).options.capture, true);
+  }
+  for (const focused of [false, true]) {
+    page.focused = focused;
+    const event = Object.assign(new Event('blur'), { target: input });
+    for (const target of [window, document]) {
+      for (const { listener } of target.listeners.get('blur')) listener(event);
+    }
+    assert.equal(heard.length, focused ? 2 : 0);
+  }
+});
+
+test('timing variation changes the interval while respecting the user limits', () => {
+  const delay = (jitter) => {
+    const samples = [0.5, 0.9999];
+    const { window, document, delays } = createMainWorld({ random: () => samples.shift() });
+    applyMainWorldConfig(window, document, {
+      spoofingEnabled: true, fakeActivity: { enabled: true, min: 1000, max: 3000, jitter },
+      decoyTiming: { enabled: false }
+    });
+    return delays.at(-1);
+  };
+  assert.equal(delay(0), 2000);
+  assert.equal(delay(0.25), 2500);
+  assert.equal(delay(0.9), 3000);
 });
 
 test('visibility and focus APIs restore native values whenever protection is off', () => {
@@ -1077,6 +1114,22 @@ function listen(target, type, listener) {
   target.addEventListener(type, listener);
   return () => target.removeEventListener(type, listener);
 }
+
+test('clipboard API calls count both before and after cancellation during dispatch', () => {
+  for (const cancelFirst of [true, false]) {
+    const { window, navigator, paste, copy } = clipboardWorld();
+    for (const event of [paste(), copy()]) {
+      window.addEventListener(event.type, (current) => {
+        if (cancelFirst) current.preventDefault();
+        if (current.type === 'paste') navigator.clipboard.readText();
+        else navigator.clipboard.writeText('example');
+        if (!cancelFirst) current.preventDefault();
+      });
+      window.dispatchEvent(event);
+      assert.equal(event.defaultPrevented, true);
+    }
+  }
+});
 
 test('clipboard blockers cannot cancel copy, cut, paste, or the edit menu', () => {
   const { document, Element, Event, paste, copy, key } = clipboardWorld();

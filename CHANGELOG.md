@@ -21,6 +21,16 @@
 - On browsers with visibility timeline entries, protection filters tab changes from performance queries and observers while retaining unrelated entries.
 - Existing site exceptions and tab controls still apply. No new extension permissions are required.
 
+### Fixes in the replacement build
+
+- Check current camera approval on each video request and wait for open pages to acknowledge a new approval. A fullscreen-only pause keeps the approved stream running.
+- Stop collecting site counts and timestamps when activity logging is off. Previously saved activity can be cleared in the dashboard.
+- Prevent delayed retries and fullscreen events from undoing a newer toggle or settings import. Resume protection in open tabs when a timed exception expires.
+- Show protection as unavailable until the page confirms it. Keep open dashboards in sync with other controls while preserving unsaved edits.
+- Let Esc exit windowed fullscreen across embedded players. Skip automatic reload in child frames and when the browser blocks session storage.
+- Preserve normal form focus events, listener removal with inherited options, and clipboard edits regardless of when a handler calls the clipboard API.
+- Apply the configured timing variation and keep primary button text readable on hover.
+
 ## [1.4.1] - 2026-10-23
 
 ### Fixes

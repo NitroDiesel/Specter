@@ -19,7 +19,10 @@
     ready: false,
     overlay: null,
     fullscreen: false,
-    reloadScheduled: false,
+    reloadTimer: null,
+    reloadGuard: false,
+    expiryTimer: null,
+    applied: false,
     configOperation: 0,
     lastUrl: window.location.href,
     telemetryListener: null
@@ -30,29 +33,31 @@
     return tabId ? `__specterReloaded_${tabId}` : null;
   }
 
-  function hasReloadedThisSession() {
+  function manageReload() {
+    if (window !== window.top) return;
     const key = reloadStorageKey();
-    if (!key) return false;
-    try {
-      return sessionStorage.getItem(key) === '1';
-    } catch (err) {
-      return state.reloadScheduled;
-    }
-  }
-
-  function setReloadedFlag(value) {
-    const key = reloadStorageKey();
-    state.reloadScheduled = value;
     if (!key) return;
-    try {
-      if (value) {
-        sessionStorage.setItem(key, '1');
-      } else {
-        sessionStorage.removeItem(key);
-      }
-    } catch (err) {
-      /* ignore storage issues */
+    const enabled = state.config.spoofingEnabled && state.context.autoReloadOnActivation;
+    if (!enabled) {
+      if (!state.reloadGuard && !state.context.autoReloadOnActivation) return;
+      clearTimeout(state.reloadTimer);
+      state.reloadTimer = null;
+      state.reloadGuard = false;
+      try { sessionStorage.removeItem(key); } catch { /* Storage disabled. */ }
+      return;
     }
+    state.reloadGuard = true;
+    if (state.reloadTimer) return;
+    try {
+      if (sessionStorage.getItem(key) === '1') return;
+      sessionStorage.setItem(key, '1');
+      // Never reload unless the guard can survive a navigation.
+      if (sessionStorage.getItem(key) !== '1') return;
+    } catch { return; }
+    state.reloadTimer = setTimeout(() => {
+      state.reloadTimer = null;
+      window.location.reload();
+    }, 150);
   }
 
   const callbackRuntime = typeof chrome !== 'undefined' && chrome.runtime?.sendMessage
@@ -97,29 +102,18 @@
 
   function dispatchConfig() {
     if (!state.config || !state.channels?.config) return;
+    clearTimeout(state.expiryTimer);
+    const expiresAt = state.context?.allowEntry?.expiresAt;
+    if (expiresAt) {
+      // A document timer can wake a suspended worker. Each frame refreshes
+      // its own policy even when the top document stays open for hours.
+      state.expiryTimer = setTimeout(() => requestInitialConfig(true), Math.min(2147483647, Math.max(1, expiresAt - Date.now())));
+    }
+    state.applied = false;
     window.dispatchEvent(new CustomEvent(state.channels.config, {
       detail: JSON.stringify(state.config)
     }));
-    const shouldReload =
-      state.config?.spoofingEnabled &&
-      state.context?.autoReloadOnActivation &&
-      !state.context.allowlisted &&
-      !state.context.pausedReason;
-    const managesReloadState = Boolean(state.context?.autoReloadOnActivation || state.reloadScheduled);
-
-    if (shouldReload && !hasReloadedThisSession()) {
-      setReloadedFlag(true);
-      setTimeout(() => {
-        try {
-          window.location.reload();
-        } catch (error) {
-          /* ignore reload issues */
-        }
-      }, 150);
-    } else if (managesReloadState && !shouldReload && hasReloadedThisSession()) {
-      // Reset flag when spoofing is disabled or allowlisted so we can reload next time.
-      setReloadedFlag(false);
-    }
+    manageReload();
   }
 
   function setBridgeChannels(channels) {
@@ -133,6 +127,19 @@
       window.removeEventListener(state.channels.telemetry, state.telemetryListener);
     }
     state.channels = channels;
+    window.addEventListener(channels.config + ':applied', () => { state.applied = true; });
+    window.addEventListener(channels.config + ':camera-query', async (event) => {
+      const id = event.detail;
+      if (typeof id !== 'string' || !/^[a-z0-9-]{1,64}$/i.test(id)) return;
+      let mode = 'blocked';
+      try {
+        const result = await sendMessage({ type: 'specter:camera-policy' });
+        if (result === null || typeof result === 'string') mode = result;
+      } catch { /* Fail closed if the worker is unreachable. */ }
+      window.dispatchEvent(new CustomEvent(channels.config + ':camera-' + id, {
+        detail: mode === null ? 'native' : mode
+      }));
+    });
     state.telemetryListener = (event) => {
       // Pages can discover the channel through the public handshake; drop oversized payloads.
       if (typeof event?.detail !== 'string' || event.detail.length > TELEMETRY_PAYLOAD_LIMIT) return;
@@ -185,10 +192,10 @@
     requestBridge();
   }
 
-  function requestInitialConfig() {
+  function requestInitialConfig(expiry = false) {
     const operation = ++state.configOperation;
     const fullscreen = Boolean(document.fullscreenElement || document.webkitFullscreenElement);
-    sendMessage({ type: 'specter:content-ready', fullscreen }).then((payload) => {
+    sendMessage({ type: 'specter:content-ready', fullscreen, expiry: expiry === true }).then((payload) => {
       if (operation !== state.configOperation) return;
       if (!payload || !payload.config) return;
       if (!state.channels && payload.channels) {
@@ -303,7 +310,24 @@
   });
   startInitialConfig();
 
-  api.runtime.onMessage.addListener((message) => {
-    handleBackgroundMessage(message);
+  const frameToken = Math.random().toString(36).slice(2);
+  window.addEventListener('keydown', (event) => {
+    if (!event.isTrusted || event.repeat || event.key !== 'Escape' || !state.config?.simulateFullscreen) return;
+    if (window === window.top && !window.length) return;
+    sendMessage({ type: 'specter:escape', source: frameToken, time: Date.now() }).catch(() => {});
+  }, true);
+
+  api.runtime.onMessage.addListener((message, _sender, respond) => {
+    if (message?.type === 'specter:exit-simulation') {
+      if (state.channels && message.source !== frameToken) {
+        window.dispatchEvent(new CustomEvent(state.channels.config + ':escape', { detail: String(message.time) }));
+      }
+      return;
+    }
+    if (message?.type === 'specter:apply-config') handleBackgroundMessage(message);
+    else if (message?.type !== 'specter:status') return;
+    if (window === window.top) {
+      respond?.({ applied: state.applied, url: window.location.href, enabled: state.config?.spoofingEnabled });
+    }
   });
 }());

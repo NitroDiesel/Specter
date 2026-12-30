@@ -144,11 +144,11 @@ function updateUI() {
       allowButtonLabel.textContent = tab.allowlisted ? (canResumeSite() ? 'Resume this site' : 'Manage exception') : 'Pause this site';
     }
   } else {
-    tabTitle.textContent = data?.pageUnavailable ? 'Browser-controlled page' : 'No active tab';
+    tabTitle.textContent = data?.pageUnavailable ? 'Protection unavailable' : 'No active tab';
     tabUrl.textContent = 'Open a website to use tab protection.';
     stateChipLabel.textContent = 'Protection unavailable here';
     document.getElementById('tabControlTitle').textContent = 'Open a website';
-    tabStateLabel.textContent = 'Browser settings and other protected pages cannot run Specter.';
+    tabStateLabel.textContent = 'This page hasn’t confirmed protection. Reload it or check the extension’s site access.';
     tabSwitch.setAttribute('aria-checked', 'false');
     tabSwitch.setAttribute('disabled', 'true');
     allowButton.disabled = true;
@@ -180,12 +180,16 @@ function updateUI() {
   }
 }
 
+let expiryTimer;
 async function loadDashboard() {
   const operation = ++state.loadOperation;
   try {
     const result = await sendMessage({ type: 'specter:get-dashboard' });
     if (operation !== state.loadOperation) return;
     state.dashboard = result || {};
+    clearTimeout(expiryTimer);
+    const expiresAt = state.dashboard.tab?.allowEntry?.expiresAt;
+    if (expiresAt) expiryTimer = setTimeout(loadDashboard, Math.min(2147483647, Math.max(1, expiresAt - Date.now())));
     document.getElementById('loadError').hidden = true;
     applyTheme(state.dashboard.theme, state.dashboard.font, state.dashboard.fontFamily);
     updateUI();

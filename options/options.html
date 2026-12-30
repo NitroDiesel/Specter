@@ -121,7 +121,7 @@
       <section class="options-section" data-section-panel="protection">
         <header class="section-heading"><h1>Protection channels</h1><p>Choose what Specter holds steady. Changes apply to open supported tabs immediately.</p></header>
         <div class="settings-group">
-          <div class="settings-row"><div><strong>Activity logging</strong><span>Keep a local event record on this device.</span></div><button class="switch" id="loggingSwitch" type="button" role="switch" aria-checked="false" aria-label="Toggle activity logging"></button></div>
+          <div class="settings-row"><div><strong>Activity logging</strong><span>Save event records and per-site activity totals on this device.</span></div><button class="switch" id="loggingSwitch" type="button" role="switch" aria-checked="false" aria-label="Toggle activity logging"></button></div>
           <div class="settings-row"><div><strong>Simulate fullscreen</strong><span>Tell pages their fullscreen requests succeeded without resizing your window. Press Esc to exit.</span></div><button class="switch" id="simulateFullscreenSwitch" type="button" role="switch" aria-checked="true" aria-label="Simulate fullscreen"></button></div>
           <div class="settings-row"><div><strong>Pause in fullscreen</strong><span>Pause visibility and focus protection only when the browser enters real fullscreen.</span></div><button class="switch" id="fullscreenPauseSwitch" type="button" role="switch" aria-checked="false" aria-label="Toggle fullscreen pause"></button></div>
           <div class="settings-row"><div><strong>Keep fullscreen state</strong><span>If fullscreen ends while you are in another tab or window, pages still see fullscreen until you return.</span></div><button class="switch" id="holdFullscreenSwitch" type="button" role="switch" aria-checked="true" aria-label="Toggle fullscreen hold"></button></div>
@@ -136,7 +136,7 @@
             <div class="form-grid">
               <label>Minimum interval<input type="number" id="fakeMin" name="min" class="field num" min="250" max="15000" required /><span>milliseconds</span></label>
               <label>Maximum interval<input type="number" id="fakeMax" name="max" class="field num" min="250" max="15000" required /><span>milliseconds</span></label>
-              <label>Timing variation<input type="number" step="0.05" id="fakeJitter" name="jitter" class="field num" min="0" max="0.9" /><span>0 to 0.9</span></label>
+              <label>Timing variation<input type="number" step="0.05" id="fakeJitter" name="jitter" class="field num" min="0" max="0.9" /><span>0.25 varies the interval by up to 25% within your limits.</span></label>
               <label>Pointer radius<input type="number" id="fakeRadius" name="moveRadius" class="field num" min="4" max="64" /><span>pixels</span></label>
             </div>
             <button type="submit" class="button button--primary">Save activity settings</button>

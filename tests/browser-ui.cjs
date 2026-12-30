@@ -8,7 +8,7 @@ const http = require('node:http');
 const { chromium } = require('playwright');
 
 (async () => {
-  const root = path.resolve(__dirname, '..');
+  const root = path.resolve(process.env.SPECTER_ROOT || path.join(__dirname, '..'));
   const profile = fs.mkdtempSync(path.join(os.tmpdir(), 'specter-ui-'));
   const captures = path.join(root, '.codex-qa', 'revision-review');
   if (process.env.SPECTER_CAPTURE) fs.mkdirSync(captures, { recursive: true });
@@ -64,6 +64,40 @@ const { chromium } = require('playwright');
     await requestWindowed();
     await target.keyboard.press('Escape');
     await target.waitForFunction(() => document.fullscreenElement === null);
+    await target.evaluate(() => {
+      const child = document.createElement('iframe');
+      child.srcdoc = '<input>';
+      document.body.append(child);
+    });
+    const child = target.frameLocator('iframe').locator('input');
+    await child.waitFor();
+    await requestWindowed();
+    await child.press('Escape');
+    await target.waitForFunction(() => !document.fullscreenElement);
+    await child.evaluate((input) => input.ownerDocument.body.requestFullscreen());
+    assert.equal(await child.evaluate((input) => !!input.ownerDocument.fullscreenElement), true);
+    await target.locator('h1').click();
+    await target.keyboard.press('Escape');
+    await target.waitForFunction(() => !document.querySelector('iframe').contentDocument.fullscreenElement);
+    await target.evaluate(() => document.querySelector('iframe').remove());
+    const { id: tabId } = await options.evaluate(async () =>
+      (await chrome.tabs.query({})).find((tab) => tab.url.startsWith('http://127.0.0.1:')));
+    await send(options, { type: 'specter:allow-site', pattern: '127.0.0.1', scope: 'domain', durationMinutes: 0.03 });
+    const blurCount = () => target.evaluate(() => {
+      let count = 0;
+      const listener = () => count++;
+      window.addEventListener('blur', listener);
+      window.dispatchEvent(new Event('blur'));
+      window.removeEventListener('blur', listener);
+      return count;
+    });
+    assert.equal(await blurCount(), 1);
+    const badge = () => options.evaluate((tabId) => chrome.action.getBadgeText({ tabId }), tabId);
+    assert.equal(await badge(), 'P');
+    const deadline = Date.now() + 5000;
+    while (await badge() === 'P' && Date.now() < deadline) await options.waitForTimeout(100);
+    assert.equal(await badge(), 'ON');
+    assert.equal(await blurCount(), 0);
     await requestWindowed();
     for (const [width, colorScheme] of [[1100, 'light'], [720, 'dark'], [390, 'light']]) {
       await options.setViewportSize({ width, height: 960 });
@@ -79,6 +113,12 @@ const { chromium } = require('playwright');
     await options.emulateMedia({ reducedMotion: 'no-preference', colorScheme: 'light' });
     await options.locator('[data-mode-value="advanced"]').click();
     await options.locator('#fakeMin').fill('1750');
+    for (const enabled of [false, true]) {
+      await send(options, { type: 'specter:toggle-global', enabled });
+      await options.waitForFunction((expected) =>
+        document.querySelector('#generalGlobal').getAttribute('aria-checked') === expected, String(enabled));
+      assert.equal(await options.locator('#fakeMin').inputValue(), '1750');
+    }
     await options.locator('#loggingSwitch').click();
     await settle(options);
     assert.equal(await options.locator('#fakeMin').inputValue(), '1750', 'an unrelated setting must preserve a draft');
@@ -115,6 +155,18 @@ const { chromium } = require('playwright');
     }
     await options.setViewportSize({ width: 1440, height: 960 });
     await options.locator('[data-section-target="appearance"]').first().click();
+    await options.locator('#themeMode').selectOption('light');
+    await options.locator('#seedColor').fill('#767676');
+    const save = options.locator('#appearanceForm button[type="submit"]');
+    await save.hover();
+    await save.evaluate((button) => Promise.all(button.getAnimations().map((animation) => animation.finished)));
+    const hover = await save.evaluate((button) => {
+      const style = getComputedStyle(button);
+      const hex = (value) => '#' + value.match(/\d+/g).map((v) => Number(v).toString(16).padStart(2, '0')).join('');
+      return [style.filter, SpecterTheme.contrastRatio(hex(style.color), hex(style.backgroundColor))];
+    });
+    assert.equal(hover[0], 'none');
+    assert.ok(hover[1] >= 4.5, 'rendered hover contrast');
     await options.locator('#themeMode').selectOption('dark');
     await options.locator('#seedColor').fill('#000000');
     await options.locator('#appearanceForm button[type="submit"]').click();

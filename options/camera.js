@@ -106,9 +106,11 @@
       await navigator.locks.request('specter-camera', async () => {
         const config = await settings();
         const message = await update(config);
-        await extension.storage.local.set({ [key]: config });
+        const response = await extension.runtime.sendMessage({ type: 'specter:save-camera', camera: config });
+        if (!response?.ok) throw new Error(response?.error || 'Could not save camera settings.');
         await render();
-        if (message) status(message);
+        if (!response.result) status('Saved. Reload any open approved pages before requesting video.', true);
+        else if (message) status(message);
       });
     } catch (error) {
       await render().catch(report);

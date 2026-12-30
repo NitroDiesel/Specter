@@ -1,4 +1,5 @@
-// Optional Chromium integration test. All frames come from a generated WebM.
+// Optional Chromium integration test. No physical devices. Give the fake
+// camera permission so accidental fallback can't pass as a denied request.
 const assert = require('node:assert/strict');
 const http = require('node:http');
 const path = require('node:path');
@@ -33,18 +34,30 @@ async function main() {
   const root = process.env.SPECTER_CAMERA_ROOT || path.resolve(__dirname, '..');
   const context = await chromium.launchPersistentContext('', {
     headless: false,
-    args: ['--headless=new', '--use-fake-device-for-media-stream', '--deny-permission-prompts',
+    args: ['--headless=new', '--use-fake-device-for-media-stream', '--use-fake-ui-for-media-stream',
       `--disable-extensions-except=${root}`, `--load-extension=${root}`]
   });
-  const server = http.createServer((req, res) => res.end('<!doctype html><video muted autoplay></video>'));
+  const server = http.createServer((req, res) => res.end(
+    '<!doctype html><video muted autoplay></video><button onclick="document.body.requestFullscreen()">Enter</button>'
+  ));
   const errors = [];
   context.on('weberror', (event) => errors.push(event.error().message));
   try {
     await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
     const origin = 'http://127.0.0.1:' + server.address().port;
     const worker = context.serviceWorkers()[0] || await context.waitForEvent('serviceworker');
-    const page = context.pages()[0];
+    // Keep callers open ahead of the target in the tab list during approval.
+    const others = await Promise.all(Array.from({ length: 5 }, () => context.newPage()));
+    await Promise.all(others.map((tab) => tab.goto(origin + '/other')));
+    const page = await context.newPage();
     await page.goto(origin);
+    const nativeDevice = () => page.evaluate(async () => {
+      const stream = await navigator.mediaDevices.getUserMedia({ video: true });
+      const [track] = stream.getVideoTracks();
+      track.stop();
+      return track.label;
+    });
+    assert.match(await nativeDevice(), /fake_device/i);
     const dashboard = await context.newPage();
     await dashboard.goto(new URL('options/options.html#camera', worker.url()).href);
     const clip = await testClip(dashboard);
@@ -85,6 +98,16 @@ async function main() {
     await dashboard.waitForSelector('#cameraStatus[data-error="true"]');
     assert.equal(await dashboard.locator('#cameraSites button').count(), 0);
     await grant();
+    const firstTrack = await page.evaluate(async () => {
+      const stream = await navigator.mediaDevices.getUserMedia({ video: true });
+      const [track] = stream.getVideoTracks();
+      const result = [track.label, track.getSettings().width];
+      track.stop();
+      return result;
+    });
+    assert.doesNotMatch(firstTrack[0], /fake_device/i);
+    assert.equal(firstTrack[1], 320);
+    await Promise.all(others.map((tab) => tab.close()));
     await dashboard.reload();
     await dashboard.waitForSelector('#cameraSites button');
     for (const [width, colorScheme] of [[390, 'light'], [720, 'dark'], [1100, 'light']]) {
@@ -105,6 +128,18 @@ async function main() {
     await color(2);
     await color(0);
     await color(2);
+    const setFullscreen = (simulateFullscreen, pauseInFullscreen) => dashboard.evaluate(async (payload) => {
+      const reply = await chrome.runtime.sendMessage({ type: 'specter:update-settings', payload });
+      if (!reply.ok) throw new Error(reply.error);
+    }, { simulateFullscreen, pauseInFullscreen });
+    await setFullscreen(false, true);
+    await page.click('button');
+    await page.waitForFunction(() => document.body.matches(':fullscreen') &&
+      document.querySelector('.specter-overlay-chip')?.dataset.state === 'visible');
+    assert.ok(await page.evaluate(() => document.querySelector('video').srcObject.active));
+    await page.evaluate(() => document.exitFullscreen());
+    await setFullscreen(true, false);
+    assert.ok(await page.evaluate(() => document.querySelector('video').srcObject.active));
     await dashboard.uncheck('#cameraLoop');
     await ended();
     await dashboard.check('#cameraLoop');
@@ -131,8 +166,10 @@ async function main() {
     await dashboard.reload();
     await dashboard.waitForFunction(() => document.querySelector('#cameraStatus').textContent === 'No sites have access.');
     assert.equal(await dashboard.locator('#cameraPreview').isVisible(), false);
+    await page.reload();
+    assert.match(await nativeDevice(), /fake_device/i);
     assert.deepEqual(errors, []);
-    console.log('PASS: preview, persistence, invalid input, silent looping, toggles, revoke, replacement, removal');
+    console.log('PASS: fake-device control, first request, preview, persistence, invalid input, looping, fullscreen, toggles, revocation, replacement, removal');
   } finally {
     await context.close();
     server.close();

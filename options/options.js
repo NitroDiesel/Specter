@@ -478,6 +478,7 @@ async function copyDiagnostics() {
   textarea.remove();
 }
 
+let expiryTimer;
 async function loadSettings() {
   const operation = ++state.loadOperation;
   try {
@@ -487,6 +488,11 @@ async function loadSettings() {
     ]);
     if (operation !== state.loadOperation) return;
     state.settings = result.settings;
+    clearTimeout(expiryTimer);
+    const nextExpiry = state.settings.allowlist.reduce((time, rule) => Math.min(time, rule.expiresAt || Infinity), Infinity);
+    if (Number.isFinite(nextExpiry)) {
+      expiryTimer = setTimeout(loadSettings, Math.min(2147483647, Math.max(1, nextExpiry - Date.now())));
+    }
     state.diagnostics = result.diagnostics;
     state.commands = commands;
     if (!state.dirtyForms.has(refs.appearanceForm.id)) applyTheme(state.settings.theme, state.settings.font, state.settings.fontFamily);
@@ -1007,6 +1013,12 @@ function bindEvents() {
 }
 
 bindEvents();
+
+// Keep other dashboard windows and keyboard/popup changes in sync. The
+// renderers preserve drafts, including the unsaved appearance preview.
+api.storage.onChanged.addListener((changes, area) => {
+  if (area === 'local' && changes.settings) loadSettings();
+});
 
 // Restore mode preference then load settings
 (async () => {

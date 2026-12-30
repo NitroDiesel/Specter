@@ -95,6 +95,8 @@ This is the source of truth for defaults, migrations, policy resolution, tab ove
 
 `options/camera.js` manages one local IndexedDB clip. Its ID, loop preference, and approved origins live under `specterCamera`, separate from settings import and export. Replacing or deleting the clip resets all grants. The web-accessible source frame checks the parent origin and asks the worker to verify the actual top tab and protection state before decoding. Only labeled, silent frames reach the page. Keep camera requests blocked in the current document after revocation until reload or fresh approval.
 
+Video requests check current policy through the isolated bridge. The dashboard waits for approval delivery to open tabs. Keep the first-request test with an already permitted simulated browser device so hardware fallback is observable. Real fullscreen pause alone must leave approved video running.
+
 Run `node tests/browser-camera.cjs` with Playwright for synthetic video, preview, responsive layouts, looping, repeated protection toggles, and revocation. Set `SPECTER_CAMERA_ROOT` to test an unpacked Chromium archive. Also verify playback and repeated toggles in a Firefox-family browser with camera and microphone permissions denied.
 
 ### User interfaces
@@ -163,7 +165,9 @@ npm run build
 
 `npm test` validates the manifest, local assets/licenses, HTML IDs, JavaScript syntax, policy behavior, lifecycle semantics, Firefox bridge behavior, and deterministic archive packaging. `npm run build` repeats the suite and produces both archives.
 
-For UI changes, run `node tests/browser-ui.cjs` with Playwright and its Chromium binary installed in the development environment. This optional suite checks drafts, save/discard, search, pagination, section links, themes, responsive widths, popup pause/resume, and unsupported-page state. Set `SPECTER_CAPTURE=1` to save screenshots under `.codex-qa/revision-review`; set `SPECTER_LIVE_CODEPEN=1` to include the external CodePen iframe sequence. The default UI suite uses only a local test page. Playwright is a test dependency, not an extension runtime dependency.
+For UI changes, run `node tests/browser-ui.cjs` with Playwright and its Chromium binary installed in the development environment. This optional suite checks drafts, save/discard, search, pagination, section links, themes, responsive widths, popup pause/resume, and unsupported-page state. Set `SPECTER_CAPTURE=1` to save screenshots under `.codex-qa/revision-review`. Set `SPECTER_LIVE_CODEPEN=1` to include the external CodePen iframe sequence. The default UI suite uses only a local test page.
+
+Run `node tests/browser-tabs.cjs` with `selenium-webdriver` on a desktop to test real tab visibility changes, delegated form events and logging off across five live toggles. Set `CHROMIUM_BINARY` and `CHROMEDRIVER` to matching executable paths if needed. Set `SPECTER_ROOT` to the unpacked Chromium archive for the UI and tab suites. Repeat the headed checks in a Firefox-family browser. Synthetic events in the CodePen result frame are a separate regression check.
 
 The September 6 screenshots were visually reviewed at popup width and 390, 1100, and 1440px settings widths, including light/dark and paused/unsupported states. Automated overflow checks also covered 720px. Impeccable's single manual scan ran in degraded regex mode because its parser dependencies were unavailable. Its design-token advisories and intentional CMY rail warnings are not a clean accessibility audit; palette contrast has separate automated coverage.
 

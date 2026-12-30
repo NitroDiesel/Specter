@@ -40,13 +40,14 @@ The interface pairs a uBlock Origin-style layout (a popup with one power button 
 
 **Dashboard → Protection → Simulate fullscreen** is on by default. When a protected page requests fullscreen, Specter reports success and the requested element while your browser stays windowed. The report survives tab switches. Use the player's exit button or press Esc to clear it. Turning off simulation or protection also clears it.
 
-For real fullscreen, turn off **Simulate fullscreen**. **Keep fullscreen state** can then delay a real fullscreen exit while you're away and deliver it to the player when you return. **Pause in fullscreen** applies only to real browser fullscreen.
+For real fullscreen, turn off **Simulate fullscreen**. **Keep fullscreen state** can then delay a real fullscreen exit while you're away and deliver it to the player when you return. **Pause in fullscreen** pauses visibility and focus protection during real fullscreen. Approved video keeps playing. Esc also clears simulated fullscreen when focus is inside an embedded player.
 
 ## Virtual camera
 
 1. Open **Dashboard → Camera** and choose **Import video**. Pick a file your browser can play, such as WebM or MP4.
 2. Preview the video and choose whether it should loop. Specter stores a copy locally.
-3. Add the exact site origin, such as `https://meet.example.org`, and choose **Allow site**. Keep protection enabled and start a new video request on that page.
+3. Add the exact site origin, such as `https://meet.example.org`, and choose **Allow site**. Wait for confirmation. If Specter reports that an open page didn't respond, reload the page before requesting video.
+4. Keep protection enabled and start a new video request on that page.
 
 Only approve sites you trust. Any page on that origin can request, record, or forward the silent video marked **Prerecorded**. The file and approvals stay out of settings backups. Use **Revoke** to stop sharing. Replacing or removing the file clears all approvals.
 
@@ -56,7 +57,7 @@ Embedded callers, restrictive site policies, and sites requiring live hardware o
 
 ## Privacy
 
-Specter has no analytics, advertising, accounts, or remote service. Settings, exceptions, and optional logs remain in browser extension storage. See [PRIVACY.md](PRIVACY.md) for the full data-handling statement.
+Specter has no analytics, advertising, accounts, or remote service. Settings, exceptions, and optional logs remain in browser extension storage. Turning off activity logging stops new log entries and site summaries. You can clear previously saved records in the dashboard. See [PRIVACY.md](PRIVACY.md) for the full data-handling statement.
 
 ## Extension coexistence
 
@@ -102,6 +103,8 @@ Temporary installations are removed when the browser closes. Browsers that enfor
 ## Development
 
 The core build and unit suite have no package dependencies. Node.js and Python 3 are required for validation and release archives. The optional `node tests/browser-ui.cjs` integration suite needs Playwright and its Chromium binary in the development environment. Set `SPECTER_LIVE_CODEPEN=1` to include the external regression page.
+
+Run `node tests/browser-camera.cjs` with Playwright for video checks using a generated clip and a simulated device. For real tab switches, run `node tests/browser-tabs.cjs` on a desktop with `selenium-webdriver`, an extension-capable Chromium build and a matching ChromeDriver. Set `CHROMIUM_BINARY` and `CHROMEDRIVER` to the executable paths if needed.
 
 ```bash
 npm test

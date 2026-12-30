@@ -167,6 +167,7 @@ function isValidFontFamily(value) {
 
 let settingsCache = null;
 const tabState = new Map();
+const deliveries = new Map();
 // Every worker start, not only browser startup, must restore overrides before
 // the first policy push; otherwise a suspended worker forgets per-tab choices.
 const tabStateReady = restoreTabState();
@@ -299,7 +300,7 @@ function unregisterLegacyMainWorld() {
   return legacyMainWorldCleanup;
 }
 
-function sendTabMessage(tabId, message, options = {}, retryCount = 0) {
+function sendTabMessage(tabId, message, options = {}, isCurrent = () => true, retryCount = 0) {
   const MAX_RETRIES = 2;
   const RETRY_DELAY = 100;
 
@@ -328,10 +329,10 @@ function sendTabMessage(tabId, message, options = {}, retryCount = 0) {
     // A closed port means a listener received the message without replying.
     if (/message port closed/i.test(errMsg)) return undefined;
     const retryable = /receiving end does not exist/i.test(errMsg);
-    if (retryCount < MAX_RETRIES && retryable) {
+    if (retryCount < MAX_RETRIES && retryable && isCurrent()) {
       debugLog('debug', 'sendTabMessage', `Retry ${retryCount + 1}/${MAX_RETRIES} for tab ${tabId}`);
       return new Promise((resolve) => setTimeout(resolve, RETRY_DELAY * (retryCount + 1)))
-        .then(() => sendTabMessage(tabId, message, options, retryCount + 1));
+        .then(() => isCurrent() ? sendTabMessage(tabId, message, options, isCurrent, retryCount + 1) : undefined);
     }
     throw err;
   });
@@ -354,16 +355,24 @@ const runtimePort = {
   }
 };
 
+let loadingSettings;
 async function ensureSettings() {
   if (settingsCache) {
+    if (settingsCache.allowlist.some((entry) => entry.expiresAt && entry.expiresAt <= Date.now())) {
+      cleanAllowlist(settingsCache);
+      queueSettingsSave(settingsCache);
+    }
     return settingsCache;
   }
-  const stored = await api.storage.local.get(SETTINGS_KEY);
-  settingsCache = migrateSettings(stored[SETTINGS_KEY]);
-  if (!stored[SETTINGS_KEY]) {
-    await api.storage.local.set({ [SETTINGS_KEY]: settingsCache });
-  }
-  return settingsCache;
+  loadingSettings ??= api.storage.local.get(SETTINGS_KEY).then(async (stored) => {
+    const existing = stored[SETTINGS_KEY];
+    settingsCache = migrateSettings(existing);
+    if (!existing || existing.allowlist?.length !== settingsCache.allowlist.length) {
+      await api.storage.local.set({ [SETTINGS_KEY]: settingsCache });
+    }
+    return settingsCache;
+  }).finally(() => { loadingSettings = null; });
+  return loadingSettings;
 }
 
 function migrateSettings(existing) {
@@ -458,16 +467,8 @@ function flushQueuedSettings() {
     clearTimeout(deferredTimer);
     deferredTimer = null;
   }
-  try {
-    api.storage.local.set({ [SETTINGS_KEY]: snapshot }, () => {
-      const err = api.runtime?.lastError;
-      if (err) {
-        handleExtensionError(err, 'flushQueuedSettings');
-      }
-    });
-  } catch (err) {
-    handleExtensionError(err, 'flushQueuedSettings');
-  }
+  api.storage.local.set({ [SETTINGS_KEY]: snapshot })
+    .catch((err) => handleExtensionError(err, 'flushQueuedSettings'));
 }
 
 function cleanAllowlist(settings) {
@@ -577,7 +578,7 @@ async function buildTabContext(tabId, url) {
   } else if (state.override === 'force-on' && settings.globalEnabled && !pausedReason && !allowlisted) {
     spoofingEnabled = true;
   }
-  // Fullscreen hold and clipboard stay available while the only pause is fullscreen.
+  // A fullscreen-only pause leaves hold, clipboard and approved video available.
   let surfaceChannels = Boolean(settings.globalEnabled && !allowlisted && state.override !== 'force-off');
   if (pausedReason && pausedReason !== 'fullscreen') surfaceChannels = false;
   const domain = url ? getDomain(url) : '';
@@ -599,6 +600,7 @@ async function buildTabContext(tabId, url) {
     elementFocusBlocking: settings.elementFocusBlocking,
     autoReloadOnActivation: settings.autoReloadOnActivation,
     globalEnabled: settings.globalEnabled,
+    cameraEnabled: surfaceChannels,
     holdFullscreen: Boolean(settings.holdFullscreen && surfaceChannels),
     simulateFullscreen: Boolean(settings.simulateFullscreen && spoofingEnabled),
     allowClipboard: Boolean(settings.allowClipboard && surfaceChannels),
@@ -616,7 +618,7 @@ async function cameraMode(context) {
   const origin = getOrigin(context.url);
   const camera = (await api.storage.local.get(CAMERA_KEY))[CAMERA_KEY];
   if (!origin || origin === 'null' || !Array.isArray(camera?.sites) || !camera.sites.includes(origin)) return null;
-  if (!context.spoofingEnabled || !camera.id) return 'blocked';
+  if (!context.cameraEnabled || !camera.id) return 'blocked';
   return api.runtime.getURL(CAMERA_SOURCE);
 }
 
@@ -627,9 +629,23 @@ async function authorizeCamera(sender, origin) {
   return (await cameraMode(context)) === sender.url;
 }
 
-api.storage.onChanged?.addListener((changes, area) => {
-  if (area === 'local' && changes[CAMERA_KEY]) refreshAllTabs();
-});
+async function saveCamera(sender, camera) {
+  if (sender.url?.split('#')[0] !== api.runtime.getURL('options/options.html')) {
+    throw new Error('Camera settings must be changed in the dashboard.');
+  }
+  const previous = (await api.storage.local.get(CAMERA_KEY))[CAMERA_KEY];
+  await api.storage.local.set({ [CAMERA_KEY]: camera });
+  const sites = new Set([...(previous?.sites || []), ...camera.sites]);
+  if (!sites.size) return true;
+  const tabs = await api.tabs.query({});
+  const results = await Promise.all(tabs.filter((tab) => tab.id && sites.has(getOrigin(tab.url)))
+    .map(async (tab) => {
+      tabState.set(tab.id, { ...tabState.get(tab.id), url: tab.url });
+      const delivered = await pushConfigToTab(tab.id);
+      return delivered || !camera.sites.includes(getOrigin(tab.url));
+    }));
+  return results.every(Boolean);
+}
 
 async function tabConfigForContent(tabId, url) {
   const context = await buildTabContext(tabId, url);
@@ -656,20 +672,30 @@ async function tabConfigForContent(tabId, url) {
 
 async function pushConfigToTab(tabId) {
   const state = tabState.get(tabId);
-  if (!state || !state.url) return;
+  if (!state?.url) return false;
+  // Late retries and completions belong to the policy that requested them.
+  const delivery = {};
+  deliveries.set(tabId, delivery);
+  const isCurrent = () => deliveries.get(tabId) === delivery;
   const { config, context } = await tabConfigForContent(tabId, state.url);
+  if (!isCurrent()) return false;
+  let confirmed = false;
   try {
     // Omitting frameId reaches every frame in the tab, including frames that
     // loaded before this worker instance started.
-    await sendTabMessage(tabId, { type: 'specter:apply-config', config, context });
+    const response = await sendTabMessage(tabId, { type: 'specter:apply-config', config, context }, {}, isCurrent);
+    confirmed = response?.applied === true;
   } catch (err) {
     const message = err?.message || '';
     if (!/receiving end does not exist|the frame/i.test(message)) {
       handleExtensionError(err, 'push-config');
     }
   }
-  updateBadge(tabId, context.badge);
+  if (!isCurrent()) return false;
+  deliveries.delete(tabId);
+  updateBadge(tabId, confirmed ? context.badge : { text: '', color: '#64748b' });
   runtimePort.sendStatusUpdate({ tabId, context });
+  return confirmed;
 }
 
 function updateBadge(tabId, badge) {
@@ -690,6 +716,7 @@ function getDiagnosticsSnapshot() {
 }
 
 async function forgetTab(tabId) {
+  deliveries.delete(tabId);
   await tabStateReady;
   tabState.delete(tabId);
   updateBadge(tabId, { text: '', color: '#64748b' });
@@ -699,15 +726,15 @@ async function refreshAllTabs() {
   if (!api.tabs?.query) return;
   await tabStateReady;
   const tabs = await api.tabs.query({});
-  for (const tab of tabs) {
-    if (!tab.id || tab.id < 0) continue;
+  await Promise.all(tabs.map(async (tab) => {
+    if (!tab.id || tab.id < 0) return;
     if (!isSupportedPageUrl(tab.url)) {
       await forgetTab(tab.id);
-      continue;
+      return;
     }
     tabState.set(tab.id, { ...(tabState.get(tab.id) || {}), url: tab.url });
     await pushConfigToTab(tab.id);
-  }
+  }));
 }
 
 function logEvent(settings, payload) {
@@ -785,6 +812,7 @@ function recordApiEvent(settings, domain, detail) {
 }
 
 async function handleContentEvent(message, sender) {
+  await tabStateReady;
   const settings = await ensureSettings();
   const tabId = sender?.tab?.id;
   const url = sender?.tab?.url || '';
@@ -792,7 +820,6 @@ async function handleContentEvent(message, sender) {
   if (!tabId) {
     return { ok: false };
   }
-  await tabStateReady;
   const detail = message.detail && typeof message.detail === 'object' ? message.detail : {};
   if (message.subtype === 'metrics') {
     if (!settings.activityLogging) return { ok: true };
@@ -801,6 +828,7 @@ async function handleContentEvent(message, sender) {
     return { ok: true };
   }
   if (message.subtype === 'spoof-log') {
+    if (!settings.activityLogging) return { ok: true };
     // The main world reports blocked and synthetic totals in periodic metrics entries.
     const counts = detail.category === 'metrics' && detail.data && typeof detail.data === 'object' ? detail.data : {};
     updateHeatmap(settings, domain, {
@@ -834,8 +862,8 @@ async function handleContentEvent(message, sender) {
     entry.pausedReason = detail.paused ? 'fullscreen' : null;
     tabState.set(tabId, entry);
     queueTabStatePersist();
-    await pushConfigToTab(tabId);
-    if (detail.paused) {
+    // Queue before yielding. An import during delivery must supersede this event.
+    if (detail.paused && settings.activityLogging) {
       const next = logEvent(settings, {
         tabId,
         domain,
@@ -844,6 +872,7 @@ async function handleContentEvent(message, sender) {
       });
       queueSettingsSave(next);
     }
+    await pushConfigToTab(tabId);
     return { ok: true };
   }
   return { ok: false };
@@ -918,7 +947,14 @@ async function getDashboardState() {
   let tabContext = null;
   if (activeTab?.id && activeTab.url && isSupportedPageUrl(activeTab.url)) {
     tabState.set(activeTab.id, { ...(tabState.get(activeTab.id) || {}), url: activeTab.url });
-    tabContext = await buildTabContext(activeTab.id, activeTab.url);
+    // A supported URL alone does not prove that the browser permitted injection.
+    const reply = await sendTabMessage(activeTab.id, { type: 'specter:status' }, { frameId: 0 }, () => false)
+      .catch(() => null);
+    if (reply?.applied && reply.url === activeTab.url) {
+      const current = await buildTabContext(activeTab.id, activeTab.url);
+      if (reply.enabled === current.spoofingEnabled) tabContext = current;
+      else if (await pushConfigToTab(activeTab.id)) tabContext = await buildTabContext(activeTab.id, activeTab.url);
+    }
   }
   return {
     globalEnabled: settings.globalEnabled,
@@ -1229,6 +1265,7 @@ api.runtime.onStartup?.addListener(() => {
 });
 
 api.tabs?.onRemoved?.addListener((tabId) => {
+  deliveries.delete(tabId);
   tabStateReady.then(() => {
     tabState.delete(tabId);
     queueTabStatePersist();
@@ -1274,6 +1311,22 @@ api.runtime.onMessage.addListener((message, sender, sendResponse) => {
   };
 
   switch (message?.type) {
+    case 'specter:save-camera':
+      respond(saveCamera(sender, message.camera));
+      return true;
+    case 'specter:camera-policy':
+      if (!sender.tab?.id || !isSupportedPageUrl(sender.tab.url)) {
+        sendResponse({ ok: true, result: 'blocked' });
+        return false;
+      }
+      respond(buildTabContext(sender.tab.id, sender.tab.url).then(cameraMode));
+      return true;
+    case 'specter:escape':
+      if (!sender.tab?.id) return false;
+      respond(sendTabMessage(sender.tab.id, {
+        type: 'specter:exit-simulation', source: message.source, time: message.time
+      }, {}, () => false).catch(() => null));
+      return true;
     case 'specter:camera-access':
       respond(authorizeCamera(sender, message.origin));
       return true;
@@ -1332,8 +1385,10 @@ api.runtime.onMessage.addListener((message, sender, sendResponse) => {
         const clearPause = sender.frameId === 0 && message.fullscreen === false && entry.pausedReason === 'fullscreen';
         if (clearPause) entry.pausedReason = null;
         tabState.set(tabId, entry);
-        if (clearPause) {
-          queueTabStatePersist();
+        if (clearPause) queueTabStatePersist();
+        // The top document wakes the worker to refresh the badge and all
+        // frames, including background frames whose timers may be throttled.
+        if (clearPause || (sender.frameId === 0 && message.expiry)) {
           await pushConfigToTab(tabId);
         }
         const { config, context } = await tabConfigForContent(tabId, url);

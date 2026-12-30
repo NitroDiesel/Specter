@@ -135,6 +135,7 @@ function createHarness(storage = {}, options = {}) {
   };`, sandbox, { filename: 'background.js' });
   return {
     api: sandbox.__specterTest,
+    chrome,
     storage,
     consoleErrors,
     getUnregisterCalls: () => unregisterCalls,
@@ -406,6 +407,9 @@ test('camera grants match an exact top origin and never travel in settings backu
   const check = async (from, site = origin) => (await sendRuntimeMessage(harness,
     { type: 'specter:camera-access', origin: site }, from)).result;
   assert.equal(await check(sender), true);
+  api.tabState.set(3, { pausedReason: 'fullscreen', url });
+  assert.equal(await check(sender), true, 'fullscreen pause affects only visibility and focus');
+  api.tabState.delete(3);
   assert.equal(await check({ ...sender, url }), false);
   assert.equal(await check(sender, 'https://other.example.org'), false);
   await api.toggleGlobal(false);
@@ -428,8 +432,112 @@ test('page-forged metrics are ignored while activity logging is off', async () =
     subtype: 'metrics',
     detail: { padding: 'x'.repeat(100000) }
   }, sender);
+  await sendRuntimeMessage(harness, {
+    type: 'specter:page-event', subtype: 'spoof-log', detail: { category: 'focus-sync' }
+  }, sender);
   harness.api.flushQueuedSettings();
   assert.equal(harness.storage.settings.apiEvents.length, 0);
+  assert.equal(harness.storage.settings.logs.length, 0);
+  assert.deepEqual(Object.keys(harness.storage.settings.heatmap), []);
+  assert.doesNotMatch(await harness.api.handleExport('json'), /example\.com/);
+});
+
+test('a superseded tab retry cannot undo a disable or overwrite the badge', async () => {
+  const harness = createHarness();
+  const { api, chrome } = harness;
+  const tab = { id: 7, url: 'https://example.com/' };
+  await api.ensureSettings();
+  api.tabState.set(tab.id, tab);
+  const delivered = [];
+  const badges = [];
+  chrome.action.setBadgeText = ({ text }) => badges.push(text);
+  let first;
+  const missing = new Promise((resolve) => { first = resolve; });
+  chrome.tabs.sendMessage = (_id, message, _options, callback) => {
+    if (first) {
+      chrome.runtime.lastError = new Error('Receiving end does not exist');
+      callback();
+      chrome.runtime.lastError = null;
+      first();
+      first = null;
+    } else {
+      delivered.push(message.config.spoofingEnabled);
+      callback({ applied: true });
+    }
+  };
+  const old = api.pushConfigToTab(tab.id);
+  await missing;
+  await api.toggleTabOverride(tab.id, 'explicit', false);
+  await old;
+  assert.deepEqual(delivered, [false]);
+  assert.deepEqual(badges, ['OFF']);
+});
+
+test('an import wins when a fullscreen event is awaiting tab delivery', async () => {
+  const { api, chrome, ...harness } = createHarness();
+  const tab = { id: 7, url: 'https://example.org/' };
+  await api.updateSettings({ pauseInFullscreen: true, activityLogging: true });
+  api.tabState.set(tab.id, tab);
+  let finish;
+  const pending = new Promise((resolve) => {
+    chrome.tabs.sendMessage = (_id, _message, _options, callback) => {
+      finish = callback;
+      resolve();
+    };
+  });
+  const event = sendRuntimeMessage(harness, {
+    type: 'specter:page-event', subtype: 'fullscreen', detail: { paused: true }
+  }, { tab });
+  await pending;
+  await api.handleImport(JSON.stringify({ globalEnabled: false, allowlist: [{ pattern: 'example.org' }] }));
+  finish({ applied: true });
+  await event;
+  api.flushQueuedSettings();
+  const restored = await createHarness(harness.storage).api.ensureSettings();
+  assert.equal(restored.globalEnabled, false);
+  assert.equal(restored.allowlist[0].pattern, 'example.org');
+});
+
+test('the popup needs a current top-document acknowledgement before reporting protection', async () => {
+  const harness = createHarness();
+  const tab = { id: 2, url: 'https://example.org/' };
+  await harness.api.ensureSettings();
+  harness.chrome.tabs.query = async () => [tab];
+  const dashboard = async () => (await sendRuntimeMessage(harness, { type: 'specter:get-dashboard' }, {})).result;
+  assert.equal((await dashboard()).pageUnavailable, true);
+  let url = tab.url + 'previous';
+  harness.chrome.tabs.sendMessage = (_id, message, options, callback) => {
+    assert.equal(message.type, 'specter:status');
+    assert.equal(options.frameId, 0);
+    callback({ applied: true, enabled: true, url });
+  };
+  assert.equal((await dashboard()).tab, null);
+  url = tab.url;
+  assert.equal((await dashboard()).tab.spoofingEnabled, true);
+});
+
+test('camera decisions use current storage while open tabs acknowledge approval', async () => {
+  const harness = createHarness();
+  const origin = 'https://room.example';
+  const tab = { id: 12, url: origin + '/call' };
+  await harness.api.ensureSettings();
+  harness.chrome.tabs.query = async () => [tab];
+  const policy = async () => (await sendRuntimeMessage(harness, { type: 'specter:camera-policy' }, { tab })).result;
+  assert.equal(await policy(), null);
+  let finish;
+  const pending = new Promise((resolve) => {
+    harness.chrome.tabs.sendMessage = (_id, _message, _options, callback) => {
+      finish = callback;
+      resolve();
+    };
+  });
+  const save = sendRuntimeMessage(harness, {
+    type: 'specter:save-camera', camera: { id: 'video', sites: [origin], loop: true }
+  }, { url: harness.chrome.runtime.getURL('options/options.html#camera') });
+  await pending;
+  assert.equal(await policy(), harness.chrome.runtime.getURL('options/camera-source.html'));
+  finish({ applied: true });
+  assert.equal((await save).result, true);
 });
 
 test('logged page telemetry is truncated and counted from metrics entries', async () => {

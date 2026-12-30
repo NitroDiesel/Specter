@@ -78,8 +78,9 @@
 
   const handlerPatches = [];
   VISIBILITY_EVENTS.forEach((type) => {
-    handlerPatches.push({ target: Document.prototype, prop: `on${type}`, type, block: () => shouldBlock(type) });
-    handlerPatches.push({ target: window, prop: `on${type}`, type, block: () => shouldBlock(type) });
+    const block = (event) => blockPageSignal(type, event);
+    handlerPatches.push({ target: Document.prototype, prop: `on${type}`, type, block });
+    handlerPatches.push({ target: window, prop: `on${type}`, type, block });
   });
   const elementHandlerTargets = [
     typeof HTMLElement === 'undefined' ? null : HTMLElement.prototype,
@@ -211,7 +212,7 @@
       capture,
       once: Boolean(isObject && options.once),
       signal: isObject && options.signal instanceof AbortSignal ? options.signal : null,
-      nativeOptions: isObject ? { ...options, once: false } : capture
+      nativeOptions: isObject ? { capture, once: false, passive: options.passive, signal: options.signal } : capture
     };
   }
 
@@ -549,6 +550,7 @@
   }
 
   function blockPageSignal(type, event) {
+    if (ELEMENT_FOCUS_EVENTS.has(type) && isElementTarget(event?.target)) return blockElementFocus(event);
     if (VISIBILITY_EVENTS.has(type)) return shouldBlock(type);
     if (FULLSCREEN_CHANGE_EVENTS.has(type)) return shouldBlockFullscreenChange(event);
     return false;
@@ -694,8 +696,10 @@
   }
 
   function noteAsyncClipboard(kind) {
-    state.clipboardWaits.forEach((event) => {
-      if (clipboardPolicy(event) === kind) honorClipboardCancel(event);
+    activeClipboardEvents.forEach((event) => {
+      if (!mayStillDispatch(event) || clipboardPolicy(event) !== kind) return;
+      (kind === 'read' ? readEvents : writtenEvents).add(event);
+      if (state.clipboardWaits.has(event)) honorClipboardCancel(event);
     });
   }
 
@@ -845,6 +849,7 @@
   // the short-lived hold after a real fullscreen exit.
   let fullscreenObserver;
   let simulationRevision = 0;
+  let simulationStarted = 0;
 
   function simulatedTarget(root) {
     let target = state.simulatedElement;
@@ -877,6 +882,7 @@
     const revision = ++simulationRevision;
     fullscreenObserver?.disconnect();
     state.simulatedElement = element;
+    simulationStarted = element ? Date.now() : 0;
     if (element && typeof MutationObserver !== 'undefined') {
       fullscreenObserver ??= new MutationObserver(watchFullscreenTarget);
       watchFullscreenTarget();
@@ -922,6 +928,9 @@
       }
     }
     originalAddEvent.call(window, 'keydown', handleFullscreenEscape, true);
+    originalAddEvent.call(window, channels.config + ':escape', (event) => {
+      if (state.simulatedElement && Number(event.detail) >= simulationStarted) setSimulatedFullscreen(null);
+    });
     originalAddEvent.call(window, 'pagehide', () => setSimulatedFullscreen(null), true);
   }
 
@@ -1216,8 +1225,10 @@
     const fake = state.config.fakeActivity;
     const decoy = state.config.decoyTiming;
     const baseDelay = randomBetween(fake.min, fake.max);
+    const spread = Math.round(baseDelay * (fake.jitter || 0));
+    const variedDelay = spread ? randomBetween(Math.max(fake.min, baseDelay - spread), Math.min(fake.max, baseDelay + spread)) : baseDelay;
     const decoyDelay = decoy?.enabled ? randomBetween(decoy.min, decoy.max) * 0.2 : 0;
-    const delay = baseDelay + decoyDelay;
+    const delay = variedDelay + decoyDelay;
     state.fakeTimer = setTimeout(() => {
       runFakeBurst();
       scheduleFakeActivity();
@@ -1260,7 +1271,7 @@
     });
     document.dispatchEvent(mouseEvent);
     state.metrics.syntheticBursts += 1;
-    emit('spoof-log', {
+    if (state.config.loggingEnabled) emit('spoof-log', {
       category: 'fake-activity',
       data: { type: 'burst', events: ['focus', 'visibilitychange', 'mousemove'] }
     });
@@ -1278,6 +1289,25 @@
     if (mode !== cameraMode) cameraSessions.forEach((stop) => stop());
     cameraMode = mode;
     cameraReady();
+  }
+
+  // Check storage through the isolated bridge for each request. An open tab
+  // can still have its previous configuration while a grant is being saved.
+  function currentCameraMode() {
+    return new Promise((resolve, reject) => {
+      const id = crypto.randomUUID();
+      const reply = channels.config + ':camera-' + id;
+      const timer = setTimeout(() => {
+        originalRemoveEvent.call(window, reply, receive);
+        reject(new DOMException('Camera policy unavailable.', 'NotAllowedError'));
+      }, 8000);
+      function receive(event) {
+        clearTimeout(timer);
+        resolve(event.detail === 'native' ? null : event.detail || 'blocked');
+      }
+      originalAddEvent.call(window, reply, receive, { once: true });
+      window.dispatchEvent(new CustomEvent(channels.config + ':camera-query', { detail: id }));
+    });
   }
 
   function prerecordedStream(source) {
@@ -1353,18 +1383,20 @@
           })]);
         } finally { clearTimeout(timer); }
       }
-      if (!cameraMode) return original.call(this, constraints);
-      if (window !== window.top || !/^(chrome|moz)-extension:\/\/[^/]+\/options\/camera-source\.html$/.test(cameraMode)) {
+      const mode = await currentCameraMode();
+      if (mode === null && !cameraMode) return original.call(this, constraints);
+      if (window !== window.top || !/^(chrome|moz)-extension:\/\/[^/]+\/options\/camera-source\.html$/.test(mode)) {
         throw new DOMException('Prerecorded video is disabled for this document.', 'NotAllowedError');
       }
       // A combined audio/video request receives just the silent video track.
-      return prerecordedStream(cameraMode);
+      if (!cameraMode) cameraMode = mode;
+      return prerecordedStream(mode);
     };
     for (const name of ['getUserMedia', 'webkitGetUserMedia', 'mozGetUserMedia']) {
       if (typeof navigator[name] !== 'function') continue;
       const native = navigator[name];
       navigator[name] = function (constraints, success, failure) {
-        if (!constraints?.video || (!state.awaitingConfig && !cameraMode)) {
+        if (!constraints?.video) {
           return native.call(this, constraints, success, failure);
         }
         devices.getUserMedia.call(navigator.mediaDevices, constraints).then(success, failure);
@@ -1374,11 +1406,15 @@
   }
 
   function applyConfig(payload) {
+    const wasLogging = state.config.loggingEnabled;
     state.config = {
       ...defaults,
       ...(payload || {})
     };
     state.awaitingConfig = false;
+    if (!wasLogging || !state.config.loggingEnabled) {
+      state.metrics.blockedListeners = state.metrics.blockedHandlers = state.metrics.syntheticBursts = 0;
+    }
     updateCameraPolicy(state.config.camera);
     state.config.simulateFullscreen = Boolean(state.config.spoofingEnabled && state.config.simulateFullscreen);
     state.blockEvents = Boolean(state.config.blockEvents && state.config.spoofingEnabled);
@@ -1410,7 +1446,7 @@
 
   function setupLifecycle() {
     originalAddEvent.call(window, 'focus', () => {
-      if (state.config?.spoofingEnabled) {
+      if (state.config?.spoofingEnabled && state.config.loggingEnabled) {
         emit('spoof-log', {
           category: 'focus-sync',
           data: { value: document.visibilityState }
@@ -1445,6 +1481,7 @@
       if (!event || !event.detail) return;
       try {
         applyConfig(JSON.parse(event.detail));
+        window.dispatchEvent(new CustomEvent(channels.config + ':applied'));
       } catch (error) {
         // Ignore malformed bridge payloads.
       }
